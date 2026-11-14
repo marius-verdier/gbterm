@@ -6,6 +6,7 @@ pub(crate) mod test_utils;
 use crate::{
     cartridge::Cartridge,
     joypad::{Button, Joypad},
+    ppu::Ppu,
     serial::Serial,
     timer::Timer,
 };
@@ -16,6 +17,7 @@ pub struct Bus {
     joypad: Joypad,
     timer: Timer,
     serial: Serial,
+    ppu: Ppu,
 
     vram: [u8; 0x2000],
     wram: [u8; 0x2000],
@@ -71,6 +73,7 @@ impl Bus {
             joypad: Joypad::new(),
             timer: Timer::new(),
             serial: Serial::new(),
+            ppu: Ppu::new(),
 
             vram: [0u8; 0x2000],
             wram: [0u8; 0x2000],
@@ -166,7 +169,9 @@ impl Bus {
             TAC_ADDRESS => self.timer.read_tac(),
             SERIAL_DATA_ADDRESS => self.serial.read_data(),
             SERIAL_CONTROL_ADDRESS => self.serial.read_control(),
+            PPU_START_ADDRESS..=PPU_GAP_START_ADDRESS => self.ppu.read_register(address),
             DMA_ADDRESS => self.dma,
+            PPU_GAP_END_ADDRESS..=PPU_END_ADDRESS => self.ppu.read_register(address),
             _ => 0xFF,
         }
     }
@@ -222,7 +227,24 @@ impl Bus {
                     self.request_interrupt(Interrupt::Serial);
                 }
             }
+
+            PPU_START_ADDRESS..=PPU_GAP_START_ADDRESS => {
+                let request_stat = self.ppu.write_register(address, value);
+
+                if request_stat {
+                    self.request_interrupt(Interrupt::LcdStat);
+                }
+            }
+
             DMA_ADDRESS => self.start_dma(value),
+
+            PPU_GAP_END_ADDRESS..=PPU_END_ADDRESS => {
+                let request_stat = self.ppu.write_register(address, value);
+
+                if request_stat {
+                    self.request_interrupt(Interrupt::LcdStat);
+                }
+            }
             _ => {}
         }
     }
@@ -241,6 +263,16 @@ impl Bus {
         }
 
         self.tick_dma();
+
+        let ppu_result = self.ppu.tick();
+
+        if ppu_result.request_vblank {
+            self.request_interrupt(Interrupt::VBlank);
+        }
+
+        if ppu_result.request_stat {
+            self.request_interrupt(Interrupt::LcdStat);
+        }
     }
 
     pub fn request_interrupt(&mut self, interrupt: Interrupt) {
@@ -284,11 +316,27 @@ impl Bus {
             return 0xFF;
         }
 
+        if (0x8000..=0x9FFF).contains(&address) && !self.ppu.cpu_can_access_vram() {
+            return 0xFF;
+        }
+
+        if (0xFE00..=0xFE9F).contains(&address) && !self.ppu.cpu_can_access_oam() {
+            return 0xFF;
+        }
+
         self.read8(address)
     }
 
     pub fn cpu_write8(&mut self, address: u16, value: u8) {
         if self.dma_active && !(0xFF80..=0xFFFE).contains(&address) {
+            return;
+        }
+
+        if (0x8000..=0x9FFF).contains(&address) && !self.ppu.cpu_can_access_vram() {
+            return;
+        }
+
+        if (0xFE00..=0xFE9F).contains(&address) && !self.ppu.cpu_can_access_oam() {
             return;
         }
 
@@ -531,5 +579,39 @@ mod tests {
         bus.cpu_write8(0xFF80, 0x42);
 
         assert_eq!(bus.cpu_read8(0xFF80), 0x42);
+    }
+
+    #[test]
+    fn routes_ppu_registers() {
+        let mut bus = make_test_bus();
+
+        bus.write8(0xFF40, 0x91);
+        bus.write8(0xFF42, 0x12);
+        bus.write8(0xFF43, 0x34);
+        bus.write8(0xFF45, 0x56);
+        bus.write8(0xFF47, 0xE4);
+        bus.write8(0xFF4A, 0x78);
+        bus.write8(0xFF4B, 0x9A);
+
+        assert_eq!(bus.read8(0xFF40), 0x91);
+        assert_eq!(bus.read8(0xFF42), 0x12);
+        assert_eq!(bus.read8(0xFF43), 0x34);
+        assert_eq!(bus.read8(0xFF45), 0x56);
+        assert_eq!(bus.read8(0xFF47), 0xE4);
+        assert_eq!(bus.read8(0xFF4A), 0x78);
+        assert_eq!(bus.read8(0xFF4B), 0x9A);
+    }
+
+    #[test]
+    fn ppu_vblank_requests_interrupt() {
+        let mut bus = make_test_bus();
+
+        bus.write8(0xFF40, 0x80);
+
+        for _ in 0..(456 * 144) {
+            bus.tick();
+        }
+
+        assert_ne!(bus.read8(0xFF0F) & 0x01, 0);
     }
 }

@@ -36,3 +36,9 @@ pub(super) const SERIAL_CONTROL_ADDRESS: u16 = 0xFF02;
 
 // DMA
 pub(super) const DMA_ADDRESS: u16 = 0xFF46;
+
+// PPU
+pub(super) const PPU_START_ADDRESS: u16 = 0xFF40;
+pub(super) const PPU_GAP_START_ADDRESS: u16 = 0xFF45;
+pub(super) const PPU_GAP_END_ADDRESS: u16 = 0xFF47;
+pub(super) const PPU_END_ADDRESS: u16 = 0xFF4B;
