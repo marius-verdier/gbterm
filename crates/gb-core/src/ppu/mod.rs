@@ -38,6 +38,7 @@ enum PpuMode {
 pub struct PpuTickResult {
     pub request_vblank: bool,
     pub request_stat: bool,
+    pub render_scanline: bool,
 }
 
 pub struct Ppu {
@@ -214,6 +215,10 @@ impl Ppu {
 
         self.dot += 1;
 
+        if self.ly < 144 && self.dot == 252 {
+            result.render_scanline = true;
+        }
+
         if self.dot == 456 {
             self.dot = 0;
 
@@ -293,6 +298,24 @@ impl Ppu {
         let shade = self.bg_palette_color(color_id);
 
         self.set_pixel(x, y, shade);
+    }
+
+    pub(crate) fn render_scanline(&mut self, vram: &[u8; 0x2000]) {
+        if self.ly >= 144 {
+            return;
+        }
+
+        for x in 0..160u8 {
+            let shade = if self.lcdc & 0x01 != 0 {
+                let color_id = self.background_pixel(vram, x, self.ly);
+                self.bg_palette_color(color_id)
+            } else {
+                // BG disabled in DMG mode
+                0
+            };
+
+            self.set_pixel(x, self.ly, shade);
+        }
     }
 }
 
@@ -461,5 +484,38 @@ mod tests {
         ppu.render_background_pixel(&vram, 0, 0);
 
         assert_eq!(ppu.framebuffer()[0], 3);
+    }
+
+    #[test]
+    fn renders_full_background_scanline() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+
+        // LCD + BG + unsigned tile addressing.
+        ppu.write_register(0xFF40, 0x91);
+
+        // Natural palette:
+        // 0 -> 0
+        // 1 -> 1
+        // 2 -> 2
+        // 3 -> 3
+        ppu.write_register(0xFF47, 0b1110_0100);
+
+        // First 20 tiles of the background map use tile 1.
+        for tile_x in 0..20 {
+            vram[0x1800 + tile_x] = 1;
+        }
+
+        // Tile 1: every pixel has color ID 1.
+        for row in 0..8 {
+            vram[16 + row * 2] = 0xFF;
+            vram[16 + row * 2 + 1] = 0x00;
+        }
+
+        ppu.render_scanline(&vram);
+
+        for x in 0..160 {
+            assert_eq!(ppu.framebuffer()[x], 1);
+        }
     }
 }

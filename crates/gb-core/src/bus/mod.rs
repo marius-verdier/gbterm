@@ -266,6 +266,10 @@ impl Bus {
 
         let ppu_result = self.ppu.tick();
 
+        if ppu_result.render_scanline {
+            self.ppu.render_scanline(&self.vram);
+        }
+
         if ppu_result.request_vblank {
             self.request_interrupt(Interrupt::VBlank);
         }
