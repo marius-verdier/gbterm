@@ -1,3 +1,30 @@
+fn decode_tile_row(low: u8, high: u8) -> [u8; 8] {
+    let mut pixels = [0; 8];
+    for x in 0..8 {
+        let bit = 7 - x;
+
+        let low_bit = (low >> bit) & 1;
+        let high_bit = (high >> bit) & 1;
+
+        pixels[x] = (high_bit << 1) | low_bit;
+    }
+
+    pixels
+}
+
+fn decode_tile(data: &[u8; 16]) -> [[u8; 8]; 8] {
+    let mut tile = [[0; 8]; 8];
+
+    for y in 0..8 {
+        let low = data[y * 2];
+        let high = data[y * 2 + 1];
+
+        tile[y] = decode_tile_row(low, high);
+    }
+
+    tile
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum PpuMode {
@@ -32,6 +59,8 @@ pub struct Ppu {
 
     dot: u16,
     stat_irq_line: bool,
+
+    framebuffer: [u8; 160 * 144],
 }
 
 impl Ppu {
@@ -55,6 +84,8 @@ impl Ppu {
 
             dot: 0,
             stat_irq_line: false,
+
+            framebuffer: [0; 160 * 144],
         }
     }
 
@@ -100,6 +131,24 @@ impl Ppu {
         self.stat_irq_line = new_line;
 
         request_interrupt
+    }
+
+    fn bg_tile_map_offset(&self) -> usize {
+        if self.lcdc & 0x08 != 0 {
+            0xC100
+        } else {
+            0x1800
+        }
+    }
+
+    fn tile_data_offset(&self, tile_id: u8) -> usize {
+        if self.lcdc & 0x10 != 0 {
+            tile_id as usize * 16
+        } else {
+            let signed_id = tile_id as i8 as i16;
+
+            (0x1000i16 + signed_id * 16) as usize
+        }
     }
 
     pub fn read_register(&self, address: u16) -> u8 {
@@ -190,6 +239,60 @@ impl Ppu {
 
     pub fn cpu_can_access_oam(&self) -> bool {
         !matches!(self.current_mode(), PpuMode::OamScan | PpuMode::Drawing)
+    }
+
+    fn background_pixel(&self, vram: &[u8; 0x2000], screen_x: u8, screen_y: u8) -> u8 {
+        let bg_x = screen_x.wrapping_add(self.scx);
+        let bg_y = screen_y.wrapping_add(self.scy);
+
+        let tile_x = (bg_x / 8) as usize;
+        let tile_y = (bg_y / 8) as usize;
+
+        let map_offset = self.bg_tile_map_offset() + tile_y * 32 + tile_x;
+
+        let tile_id = vram[map_offset];
+
+        let tile_offset = self.tile_data_offset(tile_id);
+
+        let row = (bg_y % 8) as usize;
+
+        let low = vram[tile_offset + row * 2];
+        let high = vram[tile_offset + row * 2 + 1];
+
+        let bit = 7 - (bg_x % 8);
+
+        let low_bit = (low >> bit) & 1;
+        let high_bit = (high >> bit) & 1;
+
+        (high_bit << 1) | low_bit
+    }
+
+    fn bg_palette_color(&self, color_id: u8) -> u8 {
+        let shift = color_id * 2;
+
+        (self.bgp >> shift) & 0b11
+    }
+
+    fn set_pixel(&mut self, x: u8, y: u8, shade: u8) {
+        if x >= 160 || y >= 144 {
+            return;
+        }
+
+        let index = y as usize * 160 + x as usize;
+
+        self.framebuffer[index] = shade;
+    }
+
+    pub fn framebuffer(&self) -> &[u8; 160 * 144] {
+        &self.framebuffer
+    }
+
+    fn render_background_pixel(&mut self, vram: &[u8; 0x2000], x: u8, y: u8) {
+        let color_id = self.background_pixel(vram, x, y);
+
+        let shade = self.bg_palette_color(color_id);
+
+        self.set_pixel(x, y, shade);
     }
 }
 
@@ -284,5 +387,79 @@ mod tests {
         assert!(result.request_vblank);
         assert_eq!(ppu.read_register(0xFF44), 144);
         assert_eq!(ppu.read_register(0xFF41) & 0b11, 1);
+    }
+
+    #[test]
+    fn decodes_full_tile() {
+        let data = [
+            0xFF, 0x00, // Row 0: color 1
+            0x00, 0xFF, // Row 1: color 2
+            0xFF, 0xFF, // Row 2: color 3
+            0x00, 0x00, // Row 3: color 0
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+
+        let tile = decode_tile(&data);
+
+        assert_eq!(tile[0], [1; 8]);
+        assert_eq!(tile[1], [2; 8]);
+        assert_eq!(tile[2], [3; 8]);
+        assert_eq!(tile[3], [0; 8]);
+    }
+
+    #[test]
+    fn signed_tile_addressing_uses_9000_as_base() {
+        let mut ppu = Ppu::new();
+
+        // LCDC bit 4 = 0: signed addressing.
+        ppu.write_register(0xFF40, 0x00);
+
+        assert_eq!(ppu.tile_data_offset(0x00), 0x1000);
+        assert_eq!(ppu.tile_data_offset(0x01), 0x1010);
+        assert_eq!(ppu.tile_data_offset(0xFF), 0x0FF0);
+        assert_eq!(ppu.tile_data_offset(0x80), 0x0800);
+    }
+
+    #[test]
+    fn background_pixel_applies_scroll() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+
+        ppu.write_register(0xFF40, 0x10);
+
+        // Scroll 8 pixels right: screen x=0 now sees tile column 1.
+        ppu.write_register(0xFF43, 8);
+
+        // Tile map entry (1, 0) -> tile 2.
+        vram[0x1800 + 1] = 2;
+
+        // Tile 2, first pixel = color 2.
+        vram[32] = 0b0000_0000;
+        vram[33] = 0b1000_0000;
+
+        assert_eq!(ppu.background_pixel(&vram, 0, 0), 2);
+    }
+
+    #[test]
+    fn renders_background_pixel_into_framebuffer() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+
+        // Unsigned tile addressing.
+        ppu.write_register(0xFF40, 0x10);
+
+        // Natural palette mapping.
+        ppu.write_register(0xFF47, 0b1110_0100);
+
+        // Top-left tile map entry -> tile 1.
+        vram[0x1800] = 1;
+
+        // First pixel of tile 1 = color ID 3.
+        vram[16] = 0b1000_0000;
+        vram[17] = 0b1000_0000;
+
+        ppu.render_background_pixel(&vram, 0, 0);
+
+        assert_eq!(ppu.framebuffer()[0], 3);
     }
 }
