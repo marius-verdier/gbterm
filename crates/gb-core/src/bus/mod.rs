@@ -33,6 +33,7 @@ pub struct Bus {
 
     interrupt_enable: u8,
     interrupt_flag: u8,
+    frame_ready: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +90,7 @@ impl Bus {
 
             interrupt_enable: 0u8,
             interrupt_flag: 0u8,
+            frame_ready: false,
         }
     }
 
@@ -271,12 +273,24 @@ impl Bus {
         }
 
         if ppu_result.request_vblank {
+            self.frame_ready = true;
             self.request_interrupt(Interrupt::VBlank);
         }
 
         if ppu_result.request_stat {
             self.request_interrupt(Interrupt::LcdStat);
         }
+    }
+
+    pub fn take_frame_ready(&mut self) -> bool {
+        let ready = self.frame_ready;
+        self.frame_ready = false;
+
+        ready
+    }
+
+    pub fn framebuffer(&self) -> &[u8; 160 * 144] {
+        self.ppu.framebuffer()
     }
 
     pub fn request_interrupt(&mut self, interrupt: Interrupt) {
@@ -345,6 +359,23 @@ impl Bus {
         }
 
         self.write8(address, value)
+    }
+
+    // DEBUG PPU
+
+    pub fn debug_ppu_registers(&self) -> (u8, u8, u8, u8, u8, u8) {
+        (
+            self.ppu.read_register(0xFF40), // LCDC
+            self.ppu.read_register(0xFF47), // BGP
+            self.ppu.read_register(0xFF42), // SCY
+            self.ppu.read_register(0xFF43), // SCX
+            self.ppu.read_register(0xFF4A),
+            self.ppu.read_register(0xFF4B),
+        )
+    }
+
+    pub fn debug_vram(&self) -> &[u8; 0x2000] {
+        &self.vram
     }
 }
 

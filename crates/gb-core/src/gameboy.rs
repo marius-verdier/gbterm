@@ -24,4 +24,20 @@ impl GameBoy {
     pub fn serial_output(&self) -> &str {
         self.bus.serial_output()
     }
+
+    pub fn take_frame_ready(&mut self) -> bool {
+        self.bus.take_frame_ready()
+    }
+
+    pub fn framebuffer(&self) -> &[u8; 160 * 144] {
+        self.bus.framebuffer()
+    }
+
+    pub fn debug_ppu_registers(&self) -> (u8, u8, u8, u8, u8, u8) {
+        self.bus.debug_ppu_registers()
+    }
+
+    pub fn debug_vram(&self) -> &[u8; 0x2000] {
+        self.bus.debug_vram()
+    }
 }

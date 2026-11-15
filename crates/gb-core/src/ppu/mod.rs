@@ -136,7 +136,15 @@ impl Ppu {
 
     fn bg_tile_map_offset(&self) -> usize {
         if self.lcdc & 0x08 != 0 {
-            0xC100
+            0x1C00
+        } else {
+            0x1800
+        }
+    }
+
+    fn window_tile_map_offset(&self) -> usize {
+        if self.lcdc & 0x40 != 0 {
+            0x1C00
         } else {
             0x1800
         }
@@ -272,6 +280,33 @@ impl Ppu {
         (high_bit << 1) | low_bit
     }
 
+    fn window_pixel(&self, vram: &[u8; 0x2000], screen_x: u8, screen_y: u8) -> u8 {
+        let window_x = screen_x.wrapping_add(7).wrapping_sub(self.wx);
+
+        let window_y = screen_y.wrapping_sub(self.wy);
+
+        let tile_x = (window_x / 8) as usize;
+        let tile_y = (window_y / 8) as usize;
+
+        let map_offset = self.window_tile_map_offset() + tile_y * 32 + tile_x;
+
+        let tile_id = vram[map_offset];
+
+        let tile_offset = self.tile_data_offset(tile_id);
+
+        let row = (window_y % 8) as usize;
+
+        let low = vram[tile_offset + row * 2];
+        let high = vram[tile_offset + row * 2 + 1];
+
+        let bit = 7 - (window_x % 8);
+
+        let low_bit = (low >> bit) & 1;
+        let high_bit = (high >> bit) & 1;
+
+        (high_bit << 1) | low_bit
+    }
+
     fn bg_palette_color(&self, color_id: u8) -> u8 {
         let shift = color_id * 2;
 
@@ -286,6 +321,13 @@ impl Ppu {
         let index = y as usize * 160 + x as usize;
 
         self.framebuffer[index] = shade;
+    }
+
+    fn window_visible_at(&self, x: u8, y: u8) -> bool {
+        let window_enabled = self.lcdc & 0x20 != 0;
+        let bg_enabled = self.lcdc & 0x01 != 0;
+
+        window_enabled && bg_enabled && y >= self.wy && (x as u16 + 7) >= self.wx as u16
     }
 
     pub fn framebuffer(&self) -> &[u8; 160 * 144] {
@@ -306,13 +348,16 @@ impl Ppu {
         }
 
         for x in 0..160u8 {
-            let shade = if self.lcdc & 0x01 != 0 {
-                let color_id = self.background_pixel(vram, x, self.ly);
-                self.bg_palette_color(color_id)
+            let color_id = if self.window_visible_at(x, self.ly) {
+                self.window_pixel(vram, x, self.ly)
+            } else if self.lcdc & 0x01 != 0 {
+                self.background_pixel(vram, x, self.ly)
             } else {
                 // BG disabled in DMG mode
                 0
             };
+
+            let shade = self.bg_palette_color(color_id);
 
             self.set_pixel(x, self.ly, shade);
         }
