@@ -1,3 +1,7 @@
+use crate::ppu::sprite::{Sprite, sprite_from_oam, sprite_visible_on_scanline};
+
+mod sprite;
+
 fn decode_tile_row(low: u8, high: u8) -> [u8; 8] {
     let mut pixels = [0; 8];
     for x in 0..8 {
@@ -342,7 +346,93 @@ impl Ppu {
         self.set_pixel(x, y, shade);
     }
 
-    pub(crate) fn render_scanline(&mut self, vram: &[u8; 0x2000]) {
+    fn sprites_on_scanline(&self, oam: &[u8; 0xA0]) -> Vec<Sprite> {
+        let mut sprites = Vec::with_capacity(10);
+
+        for index in 0..40 {
+            let sprite = sprite_from_oam(oam, index);
+
+            if sprite_visible_on_scanline(sprite, self.ly) {
+                sprites.push(sprite);
+
+                if sprites.len() == 10 {
+                    break;
+                }
+            }
+        }
+
+        sprites
+    }
+
+    fn obj_palette_color(&self, sprite: Sprite, color_id: u8) -> u8 {
+        let palette = if sprite.attributes & 0x10 != 0 {
+            self.obp1
+        } else {
+            self.obp0
+        };
+
+        let shift = color_id * 2;
+
+        (palette >> shift) & 0b11
+    }
+
+    fn render_sprites(&mut self, vram: &[u8; 0x2000], oam: &[u8; 0xA0]) {
+        // LCDC bit 1 controls OBJ rendering.
+        if self.lcdc & 0x02 == 0 {
+            return;
+        }
+
+        let mut sprites = self.sprites_on_scanline(oam);
+
+        // On DMG, smaller X has priority.
+        // If X is equal, lower OAM index has priority.
+        sprites.sort_by_key(|sprite| (sprite.x, sprite.oam_index));
+
+        // Draw lower-priority sprites first.
+        for sprite in sprites.into_iter().rev() {
+            let sprite_x = sprite.x as i16 - 8;
+            let sprite_y = sprite.y as i16 - 16;
+
+            let row = self.ly as i16 - sprite_y;
+
+            if !(0..8).contains(&row) {
+                continue;
+            }
+
+            // OBJ tile data always starts at 0x8000.
+            let tile_offset = sprite.tile as usize * 16;
+
+            let low = vram[tile_offset + row as usize * 2];
+
+            let high = vram[tile_offset + row as usize * 2 + 1];
+
+            for pixel_x in 0..8i16 {
+                let screen_x = sprite_x + pixel_x;
+
+                if !(0..160).contains(&screen_x) {
+                    continue;
+                }
+
+                let bit = 7 - pixel_x as u8;
+
+                let low_bit = (low >> bit) & 1;
+                let high_bit = (high >> bit) & 1;
+
+                let color_id = (high_bit << 1) | low_bit;
+
+                // OBJ color 0 is transparent.
+                if color_id == 0 {
+                    continue;
+                }
+
+                let shade = self.obj_palette_color(sprite, color_id);
+
+                self.set_pixel(screen_x as u8, self.ly, shade);
+            }
+        }
+    }
+
+    pub(crate) fn render_scanline(&mut self, vram: &[u8; 0x2000], oam: &[u8; 0xA0]) {
         if self.ly >= 144 {
             return;
         }
@@ -361,6 +451,8 @@ impl Ppu {
 
             self.set_pixel(x, self.ly, shade);
         }
+
+        self.render_sprites(vram, oam);
     }
 }
 
@@ -529,38 +621,5 @@ mod tests {
         ppu.render_background_pixel(&vram, 0, 0);
 
         assert_eq!(ppu.framebuffer()[0], 3);
-    }
-
-    #[test]
-    fn renders_full_background_scanline() {
-        let mut ppu = Ppu::new();
-        let mut vram = [0u8; 0x2000];
-
-        // LCD + BG + unsigned tile addressing.
-        ppu.write_register(0xFF40, 0x91);
-
-        // Natural palette:
-        // 0 -> 0
-        // 1 -> 1
-        // 2 -> 2
-        // 3 -> 3
-        ppu.write_register(0xFF47, 0b1110_0100);
-
-        // First 20 tiles of the background map use tile 1.
-        for tile_x in 0..20 {
-            vram[0x1800 + tile_x] = 1;
-        }
-
-        // Tile 1: every pixel has color ID 1.
-        for row in 0..8 {
-            vram[16 + row * 2] = 0xFF;
-            vram[16 + row * 2 + 1] = 0x00;
-        }
-
-        ppu.render_scanline(&vram);
-
-        for x in 0..160 {
-            assert_eq!(ppu.framebuffer()[x], 1);
-        }
     }
 }

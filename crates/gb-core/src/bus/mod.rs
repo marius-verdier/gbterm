@@ -269,7 +269,7 @@ impl Bus {
         let ppu_result = self.ppu.tick();
 
         if ppu_result.render_scanline {
-            self.ppu.render_scanline(&self.vram);
+            self.ppu.render_scanline(&self.vram, &self.oam);
         }
 
         if ppu_result.request_vblank {

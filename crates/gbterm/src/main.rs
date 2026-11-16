@@ -1,7 +1,22 @@
-use gb_core::{cartridge::Cartridge, gameboy::GameBoy};
+use std::env;
+use std::error::Error;
+use std::fs;
+use std::path::Path;
 
-fn save_framebuffer(path: &str, framebuffer: &[u8; 160 * 144]) -> std::io::Result<()> {
-    let mut data = Vec::with_capacity(160 * 144 + 32);
+use gb_core::cartridge::Cartridge;
+use gb_core::gameboy::GameBoy;
+
+const SCREEN_WIDTH: usize = 160;
+const SCREEN_HEIGHT: usize = 144;
+
+const SAVE_EVERY: u64 = 20;
+const MAX_FRAMES: u64 = 1500;
+
+fn save_framebuffer(
+    path: &Path,
+    framebuffer: &[u8; SCREEN_WIDTH * SCREEN_HEIGHT],
+) -> std::io::Result<()> {
+    let mut data = Vec::with_capacity(SCREEN_WIDTH * SCREEN_HEIGHT + 32);
 
     // PGM header.
     data.extend_from_slice(b"P5\n160 144\n255\n");
@@ -12,50 +27,59 @@ fn save_framebuffer(path: &str, framebuffer: &[u8; 160 * 144]) -> std::io::Resul
             1 => 170,
             2 => 85,
             3 => 0,
-            _ => unreachable!(),
+            _ => unreachable!("Invalid DMG shade: {shade}"),
         };
 
         data.push(luminance);
     }
 
-    std::fs::write(path, data)
+    fs::write(path, data)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).unwrap();
+fn main() -> Result<(), Box<dyn Error>> {
+    let rom_path = env::args()
+        .nth(1)
+        .unwrap_or_else(|| "./rom/pokemon_red.gb".to_string());
 
-    let cartridge = Cartridge::from_rom_file(path).unwrap();
-    let title = cartridge.header().title.clone();
+    println!("Loading ROM: {rom_path}");
+
+    let rom = fs::read(&rom_path)?;
+    let cartridge = Cartridge::new(rom).unwrap();
+
+    println!("ROM Title: {}", cartridge.header().title);
+
     let mut gb = GameBoy::new(cartridge);
 
-    for _ in 0..120 {
-        loop {
-            gb.step();
+    // Keep generated files outside the project root.
+    let output_dir = Path::new("output/frames");
+    fs::create_dir_all(output_dir)?;
 
-            if gb.take_frame_ready() {
-                break;
-            }
+    let mut frame_number = 0u64;
+    let mut step_count = 0u64;
+
+    while frame_number < MAX_FRAMES {
+        gb.step();
+        step_count += 1;
+
+        if !gb.take_frame_ready() {
+            continue;
+        }
+
+        frame_number += 1;
+
+        if frame_number % SAVE_EVERY == 0 {
+            let filename = format!("frame_{frame_number:04}.pgm");
+            let path = output_dir.join(filename);
+
+            save_framebuffer(&path, gb.framebuffer())?;
+
+            println!(
+                "Saved frame {frame_number} after {step_count} CPU steps -> {}",
+                path.display()
+            );
         }
     }
+    println!("Done: {frame_number} frames, {step_count} CPU steps");
 
-    let (lcdc, bgp, scy, scx, wy, wx) = gb.debug_ppu_registers();
-
-    println!(
-        "LCDC={lcdc:#04X} BGP={bgp:#04X} SCY={scy:#04X} SCX={scx:#04X} WY={wy:#04X} WX={wx:#04X}"
-    );
-    save_framebuffer("frame.pgm", gb.framebuffer())?;
-    println!("ROM Title: {}", title);
-
-    let vram = gb.debug_vram();
-
-    let non_zero = vram.iter().filter(|&&byte| byte != 0).count();
-
-    println!("VRAM non-zero bytes: {non_zero}/8192");
-
-    println!("BG map first bytes: {:02X?}", &vram[0x1800..0x1820]);
-
-    println!("Window map first bytes: {:02X?}", &vram[0x1C00..0x1C20]);
-
-    println!("Tile 7F data: {:02X?}", &vram[0x17F0..0x1800]);
     Ok(())
 }
