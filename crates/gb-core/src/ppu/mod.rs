@@ -91,6 +91,8 @@ pub struct Ppu {
     fetcher_first_pass: bool,
     pixel_x: u8,
     scx_discard: u8,
+
+    fetching_window: bool,
 }
 
 impl Ppu {
@@ -132,6 +134,8 @@ impl Ppu {
             fetcher_first_pass: true,
             pixel_x: 0,
             scx_discard: 0,
+
+            fetching_window: false,
         }
     }
 
@@ -149,23 +153,39 @@ impl Ppu {
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
         self.scx_discard = self.scx & 0x07;
+
+        self.fetching_window = false;
+        if self.ly == self.wy {
+            self.window_y_triggered = true;
+        }
     }
 
-    fn fetch_bg_tile_id(&self, vram: &[u8; 0x2000]) -> u8 {
-        let bg_y = self.ly.wrapping_add(self.scy);
+    fn fetch_tile_id(&self, vram: &[u8; 0x2000]) -> u8 {
+        let (map_offset, tile_x, tile_y) = if self.fetching_window {
+            let tile_x = self.fetcher_x as usize;
+            let tile_y = (self.window_line / 8) as usize;
 
-        let tile_y = (bg_y / 8) as usize;
+            (self.window_tile_map_offset(), tile_x, tile_y)
+        } else {
+            let bg_y = self.ly.wrapping_add(self.scy);
 
-        let tile_x = ((self.scx / 8).wrapping_add(self.fetcher_x) & 0x1F) as usize;
+            let tile_x = ((self.scx / 8).wrapping_add(self.fetcher_x) & 0x1F) as usize;
 
-        let map_offset = self.bg_tile_map_offset() + tile_y * 32 + tile_x;
+            let tile_y = (bg_y / 8) as usize;
 
-        vram[map_offset]
+            (self.bg_tile_map_offset(), tile_x, tile_y)
+        };
+
+        vram[map_offset + tile_y * 32 + tile_x]
     }
 
-    fn fetch_bg_tile_row_offset(&self) -> usize {
-        let bg_y = self.ly.wrapping_add(self.scy);
-        let row = (bg_y & 0x07) as usize;
+    fn fetch_tile_row_offset(&self) -> usize {
+        let row = if self.fetching_window {
+            (self.window_line & 0x07) as usize
+        } else {
+            let bg_y = self.ly.wrapping_add(self.scy);
+            (bg_y & 0x07) as usize
+        };
 
         self.tile_data_offset(self.fetched_tile) + row * 2
     }
@@ -202,13 +222,13 @@ impl Ppu {
 
         match self.fetcher_step {
             FetcherStep::Tile => {
-                self.fetched_tile = self.fetch_bg_tile_id(vram);
+                self.fetched_tile = self.fetch_tile_id(vram);
 
                 self.fetcher_step = FetcherStep::DataLow;
             }
 
             FetcherStep::DataLow => {
-                let offset = self.fetch_bg_tile_row_offset();
+                let offset = self.fetch_tile_row_offset();
 
                 self.fetched_low = vram[offset];
 
@@ -216,7 +236,7 @@ impl Ppu {
             }
 
             FetcherStep::DataHigh => {
-                let offset = self.fetch_bg_tile_row_offset();
+                let offset = self.fetch_tile_row_offset();
 
                 self.fetched_high = vram[offset + 1];
 
@@ -235,6 +255,10 @@ impl Ppu {
     }
 
     fn tick_bg_pipeline(&mut self, vram: &[u8; 0x2000]) -> Option<u8> {
+        if self.should_start_window_fetch() {
+            self.start_window_fetch();
+        }
+
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
@@ -253,6 +277,38 @@ impl Ppu {
         self.pixel_x += 1;
 
         Some(color_id)
+    }
+
+    fn should_start_window_fetch(&self) -> bool {
+        if self.fetching_window {
+            return false;
+        }
+
+        if self.lcdc & 0x20 == 0
+            || self.lcdc & 0x01 == 0
+            || !self.window_y_triggered
+            || self.wx > 166
+        {
+            return false;
+        }
+
+        let window_left = self.wx as i16 - 7;
+        self.pixel_x as i16 >= window_left.max(0)
+    }
+
+    fn start_window_fetch(&mut self) {
+        self.fetching_window = true;
+        self.bg_fifo.clear();
+
+        self.fetcher_step = FetcherStep::Tile;
+        self.fetcher_ticks = 0;
+        self.fetcher_x = 0;
+
+        self.fetched_tile = 0;
+        self.fetched_low = 0;
+        self.fetched_high = 0;
+
+        self.scx_discard = 0;
     }
 
     fn current_mode(&self) -> PpuMode {
@@ -920,5 +976,54 @@ mod tests {
         }
 
         assert_eq!(cycles, 177);
+    }
+
+    #[test]
+    fn bg_pipeline_switches_to_window_tiles() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+
+        // LCD + Window + Window map 9C00
+        // + unsigned tile addressing + BG.
+        ppu.write_register(0xFF40, 0xF1);
+
+        ppu.write_register(0xFF4A, 0);
+        ppu.write_register(0xFF4B, 47); // Window starts at x = 40.
+
+        // BG uses tile 1.
+
+        // Fill the entire first BG map row with tile 1.
+        for tile_x in 0..32 {
+            vram[0x1800 + tile_x] = 1;
+        } // Window uses tile 2.
+        vram[0x1C00] = 2;
+
+        // BG tile = color 1.
+        for row in 0..8 {
+            vram[16 + row * 2] = 0xFF;
+            vram[16 + row * 2 + 1] = 0x00;
+        }
+
+        // Window tile = color 3.
+        for row in 0..8 {
+            vram[32 + row * 2] = 0xFF;
+            vram[32 + row * 2 + 1] = 0xFF;
+        }
+
+        ppu.begin_bg_pipeline();
+
+        let mut output = Vec::new();
+
+        while output.len() < 48 {
+            if let Some(pixel) = ppu.tick_bg_pipeline(&vram) {
+                output.push(pixel);
+            }
+        }
+
+        // Before x=40: Background.
+        assert_eq!(output[39], 1);
+
+        // From x=40: Window.
+        assert_eq!(output[40], 3);
     }
 }
