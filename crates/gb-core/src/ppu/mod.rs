@@ -1,4 +1,5 @@
-use crate::ppu::sprite::{Sprite, sprite_from_oam, sprite_visible_on_scanline};
+use crate::ppu::sprite::{Sprite, sprite_from_oam};
+use std::collections::VecDeque;
 
 mod sprite;
 
@@ -27,6 +28,14 @@ fn decode_tile(data: &[u8; 16]) -> [[u8; 8]; 8] {
     }
 
     tile
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FetcherStep {
+    Tile,
+    DataLow,
+    DataHigh,
+    Push,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +75,22 @@ pub struct Ppu {
     stat_irq_line: bool,
 
     framebuffer: [u8; 160 * 144],
+    window_line: u8,
+    window_y_triggered: bool,
+
+    bg_fifo: VecDeque<u8>,
+
+    fetcher_step: FetcherStep,
+    fetcher_ticks: u8,
+    fetcher_x: u8,
+
+    fetched_tile: u8,
+    fetched_low: u8,
+    fetched_high: u8,
+
+    fetcher_first_pass: bool,
+    pixel_x: u8,
+    scx_discard: u8,
 }
 
 impl Ppu {
@@ -91,7 +116,143 @@ impl Ppu {
             stat_irq_line: false,
 
             framebuffer: [0; 160 * 144],
+            window_line: 0,
+            window_y_triggered: false,
+
+            bg_fifo: VecDeque::with_capacity(8),
+
+            fetcher_step: FetcherStep::Tile,
+            fetcher_ticks: 0,
+            fetcher_x: 0,
+
+            fetched_tile: 0,
+            fetched_low: 0,
+            fetched_high: 0,
+
+            fetcher_first_pass: true,
+            pixel_x: 0,
+            scx_discard: 0,
         }
+    }
+
+    fn begin_bg_pipeline(&mut self) {
+        self.bg_fifo.clear();
+
+        self.fetcher_step = FetcherStep::Tile;
+        self.fetcher_ticks = 0;
+        self.fetcher_x = 0;
+
+        self.fetched_tile = 0;
+        self.fetched_low = 0;
+        self.fetched_high = 0;
+
+        self.fetcher_first_pass = true;
+        self.pixel_x = 0;
+        self.scx_discard = self.scx & 0x07;
+    }
+
+    fn fetch_bg_tile_id(&self, vram: &[u8; 0x2000]) -> u8 {
+        let bg_y = self.ly.wrapping_add(self.scy);
+
+        let tile_y = (bg_y / 8) as usize;
+
+        let tile_x = ((self.scx / 8).wrapping_add(self.fetcher_x) & 0x1F) as usize;
+
+        let map_offset = self.bg_tile_map_offset() + tile_y * 32 + tile_x;
+
+        vram[map_offset]
+    }
+
+    fn fetch_bg_tile_row_offset(&self) -> usize {
+        let bg_y = self.ly.wrapping_add(self.scy);
+        let row = (bg_y & 0x07) as usize;
+
+        self.tile_data_offset(self.fetched_tile) + row * 2
+    }
+
+    fn tick_bg_fetcher(&mut self, vram: &[u8; 0x2000]) {
+        if self.fetcher_step == FetcherStep::Push {
+            // BG pixels are pushed only when the FIFO is empty.
+            if self.bg_fifo.is_empty() {
+                for bit in (0..8).rev() {
+                    let low = (self.fetched_low >> bit) & 1;
+
+                    let high = (self.fetched_high >> bit) & 1;
+
+                    let color_id = (high << 1) | low;
+
+                    self.bg_fifo.push_back(color_id);
+                }
+
+                self.fetcher_x = self.fetcher_x.wrapping_add(1);
+
+                self.fetcher_step = FetcherStep::Tile;
+            }
+
+            return;
+        }
+
+        self.fetcher_ticks += 1;
+
+        if self.fetcher_ticks < 2 {
+            return;
+        }
+
+        self.fetcher_ticks = 0;
+
+        match self.fetcher_step {
+            FetcherStep::Tile => {
+                self.fetched_tile = self.fetch_bg_tile_id(vram);
+
+                self.fetcher_step = FetcherStep::DataLow;
+            }
+
+            FetcherStep::DataLow => {
+                let offset = self.fetch_bg_tile_row_offset();
+
+                self.fetched_low = vram[offset];
+
+                self.fetcher_step = FetcherStep::DataHigh;
+            }
+
+            FetcherStep::DataHigh => {
+                let offset = self.fetch_bg_tile_row_offset();
+
+                self.fetched_high = vram[offset + 1];
+
+                // The first fetch sequence is discarded.
+                // This creates the Mode 3 startup delay.
+                if self.fetcher_first_pass {
+                    self.fetcher_first_pass = false;
+                    self.fetcher_step = FetcherStep::Tile;
+                } else {
+                    self.fetcher_step = FetcherStep::Push;
+                }
+            }
+
+            FetcherStep::Push => unreachable!(),
+        }
+    }
+
+    fn tick_bg_pipeline(&mut self, vram: &[u8; 0x2000]) -> Option<u8> {
+        // Fetcher runs first.
+        self.tick_bg_fetcher(vram);
+
+        let color_id = self.bg_fifo.pop_front()?;
+
+        // Fine scrolling discards the first SCX % 8 pixels.
+        if self.scx_discard > 0 {
+            self.scx_discard -= 1;
+            return None;
+        }
+
+        if self.pixel_x >= 160 {
+            return None;
+        }
+
+        self.pixel_x += 1;
+
+        Some(color_id)
     }
 
     fn current_mode(&self) -> PpuMode {
@@ -103,10 +264,12 @@ impl Ppu {
             return PpuMode::VBlank;
         }
 
-        match self.dot {
-            0..=79 => PpuMode::OamScan,
-            80..=251 => PpuMode::Drawing,
-            _ => PpuMode::HBlank,
+        if self.dot < 80 {
+            PpuMode::OamScan
+        } else if self.dot < self.mode3_end_dot() {
+            PpuMode::Drawing
+        } else {
+            PpuMode::HBlank
         }
     }
 
@@ -164,6 +327,10 @@ impl Ppu {
         }
     }
 
+    fn sprite_height(&self) -> i16 {
+        if self.lcdc & 0x04 != 0 { 16 } else { 8 }
+    }
+
     pub fn read_register(&self, address: u16) -> u8 {
         match address {
             0xFF40 => self.lcdc,
@@ -195,6 +362,9 @@ impl Ppu {
                 if !self.lcd_enabled() {
                     self.ly = 0;
                     self.dot = 0;
+
+                    self.window_line = 0;
+                    self.window_y_triggered = false;
                 }
             }
             0xFF41 => self.stat = value & 0x78,
@@ -227,7 +397,7 @@ impl Ppu {
 
         self.dot += 1;
 
-        if self.ly < 144 && self.dot == 252 {
+        if self.ly < 144 && self.dot == self.mode3_end_dot() {
             result.render_scanline = true;
         }
 
@@ -237,6 +407,8 @@ impl Ppu {
             self.ly += 1;
 
             if self.ly == 144 {
+                self.window_line = 0;
+                self.window_y_triggered = false;
                 result.request_vblank = true;
             }
 
@@ -284,10 +456,14 @@ impl Ppu {
         (high_bit << 1) | low_bit
     }
 
-    fn window_pixel(&self, vram: &[u8; 0x2000], screen_x: u8, screen_y: u8) -> u8 {
-        let window_x = screen_x.wrapping_add(7).wrapping_sub(self.wx);
+    fn window_pixel(&self, vram: &[u8; 0x2000], screen_x: u8) -> u8 {
+        let window_left = self.wx as i16 - 7;
+        let window_x = screen_x as i16 - window_left;
 
-        let window_y = screen_y.wrapping_sub(self.wy);
+        debug_assert!(window_x >= 0);
+
+        let window_x = window_x as usize;
+        let window_y = self.window_line as usize;
 
         let tile_x = (window_x / 8) as usize;
         let tile_y = (window_y / 8) as usize;
@@ -327,11 +503,17 @@ impl Ppu {
         self.framebuffer[index] = shade;
     }
 
-    fn window_visible_at(&self, x: u8, y: u8) -> bool {
+    fn window_visible_at(&self, x: u8) -> bool {
         let window_enabled = self.lcdc & 0x20 != 0;
         let bg_enabled = self.lcdc & 0x01 != 0;
 
-        window_enabled && bg_enabled && y >= self.wy && (x as u16 + 7) >= self.wx as u16
+        if !window_enabled || !bg_enabled || !self.window_y_triggered || self.wx > 166 {
+            return false;
+        }
+
+        let window_left = self.wx as i16 - 7;
+
+        x as i16 >= window_left
     }
 
     pub fn framebuffer(&self) -> &[u8; 160 * 144] {
@@ -346,13 +528,21 @@ impl Ppu {
         self.set_pixel(x, y, shade);
     }
 
+    fn sprite_visible_on_scanline(&self, sprite: Sprite, ly: u8) -> bool {
+        let sprite_y = sprite.y as i16 - 16;
+        let line = ly as i16;
+        let height = self.sprite_height();
+
+        line >= sprite_y && line < sprite_y + height
+    }
+
     fn sprites_on_scanline(&self, oam: &[u8; 0xA0]) -> Vec<Sprite> {
         let mut sprites = Vec::with_capacity(10);
 
         for index in 0..40 {
             let sprite = sprite_from_oam(oam, index);
 
-            if sprite_visible_on_scanline(sprite, self.ly) {
+            if self.sprite_visible_on_scanline(sprite, self.ly) {
                 sprites.push(sprite);
 
                 if sprites.len() == 10 {
@@ -376,7 +566,7 @@ impl Ppu {
         (palette >> shift) & 0b11
     }
 
-    fn render_sprites(&mut self, vram: &[u8; 0x2000], oam: &[u8; 0xA0]) {
+    fn render_sprites(&mut self, vram: &[u8; 0x2000], oam: &[u8; 0xA0], bg_color_ids: &[u8; 160]) {
         // LCDC bit 1 controls OBJ rendering.
         if self.lcdc & 0x02 == 0 {
             return;
@@ -393,18 +583,31 @@ impl Ppu {
             let sprite_x = sprite.x as i16 - 8;
             let sprite_y = sprite.y as i16 - 16;
 
-            let row = self.ly as i16 - sprite_y;
+            let height = self.sprite_height();
+            let mut row = self.ly as i16 - sprite_y;
 
-            if !(0..8).contains(&row) {
+            if !(0..height).contains(&row) {
                 continue;
             }
 
+            if sprite.attributes & 0x40 != 0 {
+                row = height - 1 - row;
+            }
+
             // OBJ tile data always starts at 0x8000.
-            let tile_offset = sprite.tile as usize * 16;
+            let tile_id = if height == 16 {
+                let base_tile = sprite.tile & 0xFE;
 
-            let low = vram[tile_offset + row as usize * 2];
+                if row < 8 { base_tile } else { base_tile + 1 }
+            } else {
+                sprite.tile
+            };
+            let tile_offset = tile_id as usize * 16;
+            let tile_row = (row % 8) as usize;
 
-            let high = vram[tile_offset + row as usize * 2 + 1];
+            let low = vram[tile_offset + tile_row * 2];
+
+            let high = vram[tile_offset + tile_row * 2 + 1];
 
             for pixel_x in 0..8i16 {
                 let screen_x = sprite_x + pixel_x;
@@ -413,7 +616,11 @@ impl Ppu {
                     continue;
                 }
 
-                let bit = 7 - pixel_x as u8;
+                let bit = if sprite.attributes & 0x20 != 0 {
+                    pixel_x as u8
+                } else {
+                    7 - pixel_x as u8
+                };
 
                 let low_bit = (low >> bit) & 1;
                 let high_bit = (high >> bit) & 1;
@@ -422,6 +629,12 @@ impl Ppu {
 
                 // OBJ color 0 is transparent.
                 if color_id == 0 {
+                    continue;
+                }
+
+                let behind_bg = sprite.attributes & 0x80 != 0;
+
+                if behind_bg && bg_color_ids[screen_x as usize] != 0 {
                     continue;
                 }
 
@@ -437,9 +650,17 @@ impl Ppu {
             return;
         }
 
+        if self.ly == self.wy {
+            self.window_y_triggered = true;
+        }
+
+        let mut window_rendered = false;
+        let mut bg_color_ids = [0u8; 160];
+
         for x in 0..160u8 {
-            let color_id = if self.window_visible_at(x, self.ly) {
-                self.window_pixel(vram, x, self.ly)
+            let color_id = if self.window_visible_at(x) {
+                window_rendered = true;
+                self.window_pixel(vram, x)
             } else if self.lcdc & 0x01 != 0 {
                 self.background_pixel(vram, x, self.ly)
             } else {
@@ -447,12 +668,45 @@ impl Ppu {
                 0
             };
 
+            bg_color_ids[x as usize] = color_id;
+
             let shade = self.bg_palette_color(color_id);
 
             self.set_pixel(x, self.ly, shade);
         }
 
-        self.render_sprites(vram, oam);
+        self.render_sprites(vram, oam, &bg_color_ids);
+
+        if window_rendered {
+            self.window_line = self.window_line.wrapping_add(1);
+        }
+    }
+
+    fn window_active_on_current_line(&self) -> bool {
+        let window_enabled = self.lcdc & 0x20 != 0;
+        let bg_enabled = self.lcdc & 0x01 != 0;
+
+        let y_triggered = self.window_y_triggered || self.ly == self.wy;
+
+        window_enabled && bg_enabled && y_triggered && self.wx <= 166
+    }
+
+    fn mode3_length(&self) -> u16 {
+        let base = 172;
+
+        let scx_penalty = (self.scx & 0x07) as u16;
+
+        let window_penalty = if self.window_active_on_current_line() {
+            6
+        } else {
+            0
+        };
+
+        base + scx_penalty + window_penalty
+    }
+
+    fn mode3_end_dot(&self) -> u16 {
+        80 + self.mode3_length()
     }
 }
 
@@ -621,5 +875,50 @@ mod tests {
         ppu.render_background_pixel(&vram, 0, 0);
 
         assert_eq!(ppu.framebuffer()[0], 3);
+    }
+
+    #[test]
+    fn bg_fifo_outputs_160_pixels_in_172_t_cycles() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+
+        ppu.begin_bg_pipeline();
+
+        let mut cycles = 0;
+        let mut pixels = 0;
+
+        while pixels < 160 {
+            cycles += 1;
+
+            if ppu.tick_bg_pipeline(&vram).is_some() {
+                pixels += 1;
+            }
+        }
+
+        assert_eq!(pixels, 160);
+        assert_eq!(cycles, 172);
+    }
+
+    #[test]
+    fn bg_fifo_scx_discard_extends_mode3() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+
+        ppu.scx = 5;
+
+        ppu.begin_bg_pipeline();
+
+        let mut cycles = 0;
+        let mut pixels = 0;
+
+        while pixels < 160 {
+            cycles += 1;
+
+            if ppu.tick_bg_pipeline(&vram).is_some() {
+                pixels += 1;
+            }
+        }
+
+        assert_eq!(cycles, 177);
     }
 }
