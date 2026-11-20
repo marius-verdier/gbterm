@@ -266,10 +266,10 @@ impl Bus {
 
         self.tick_dma();
 
-        let ppu_result = self.ppu.tick();
+        let ppu_result = self.ppu.tick(&self.vram, &self.oam);
 
         if ppu_result.render_scanline {
-            self.ppu.render_scanline(&self.vram, &self.oam);
+            self.ppu.finish_scanline();
         }
 
         if ppu_result.request_vblank {
