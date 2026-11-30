@@ -21,6 +21,14 @@ impl GameBoy {
         &self.bus
     }
 
+    pub fn get_mut_bus(&mut self) -> &mut Bus {
+        &mut self.bus
+    }
+
+    pub fn get_cpu(&self) -> &Cpu {
+        &self.cpu
+    }
+
     pub fn serial_output(&self) -> &str {
         self.bus.serial_output()
     }

@@ -88,6 +88,10 @@ pub struct Ppu {
     obj_fetched_row: usize,
     obj_fetched_low: u8,
     obj_fetched_high: u8,
+
+    obj_fetch_wait: u8,
+    obj_penalty_tiles: u32,
+    obj_penalty_window_tiles: u32,
 }
 
 impl Ppu {
@@ -149,6 +153,11 @@ impl Ppu {
             obj_fetched_row: 0,
             obj_fetched_low: 0,
             obj_fetched_high: 0,
+
+            obj_fetch_wait: 0,
+
+            obj_penalty_tiles: 0,
+            obj_penalty_window_tiles: 0,
         }
     }
 
@@ -184,6 +193,61 @@ impl Ppu {
         self.obj_fetched_row = 0;
         self.obj_fetched_low = 0;
         self.obj_fetched_high = 0;
+
+        self.obj_fetch_wait = 0;
+        self.obj_penalty_tiles = 0;
+        self.obj_penalty_window_tiles = 0;
+    }
+
+    fn take_obj_fetch_wait(&mut self, sprite: Sprite) -> u8 {
+        let screen_x = sprite.x.saturating_sub(8);
+
+        if sprite.x == 0 {
+            return 5;
+        }
+        let (layer_x, considered_tile) = if self.fetching_window {
+            let window_left = self.wx as i16 - 7;
+            let window_x = screen_x as i16 - window_left;
+
+            (window_x.max(0) as u8, &mut self.obj_penalty_window_tiles)
+        } else {
+            (screen_x.wrapping_add(self.scx), &mut self.obj_penalty_tiles)
+        };
+
+        let tile_index = (layer_x / 8) as u32;
+        let tile_mask = 1u32 << tile_index;
+
+        if *considered_tile & tile_mask != 0 {
+            return 0;
+        }
+
+        *considered_tile |= tile_mask;
+        let position_in_tile = layer_x & 0x07;
+
+        5u8.saturating_sub(position_in_tile)
+    }
+
+    fn tick_oam_scan(&mut self, oam: &[u8; 0xA0]) {
+        debug_assert!(self.dot < 80);
+
+        if self.dot == 0 {
+            self.line_sprites.clear();
+        }
+
+        if self.dot % 2 == 0 {
+            return;
+        }
+
+        if self.line_sprites.len() == 10 {
+            return;
+        }
+
+        let index = (self.dot / 2) as usize;
+        let sprite = sprite_from_oam(oam, index);
+
+        if self.sprite_visible_on_scanline(sprite, self.ly) {
+            self.line_sprites.push(sprite);
+        }
     }
 
     fn should_start_obj_fetch(&self) -> bool {
@@ -209,15 +273,21 @@ impl Ppu {
     fn start_obj_fetch(&mut self) {
         let sprite = self.line_sprites[self.next_sprite_index];
         self.next_sprite_index += 1;
+        self.obj_fetch_wait = self.take_obj_fetch_wait(sprite);
         self.active_sprite = Some(sprite);
         self.obj_fetch_active = true;
         self.obj_fetch_ticks = 0;
-        self.fetcher_step = FetcherStep::Tile;
-        self.fetcher_ticks = 0;
+        // self.fetcher_step = FetcherStep::Tile;
+        // self.fetcher_ticks = 0;
     }
 
     fn tick_obj_fetch(&mut self, vram: &[u8; 0x2000]) {
         debug_assert!(self.obj_fetch_active);
+
+        if self.obj_fetch_wait > 0 {
+            self.obj_fetch_wait -= 1;
+            return;
+        }
 
         self.obj_fetch_ticks += 1;
 
@@ -359,7 +429,12 @@ impl Ppu {
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
-        let color_id = self.bg_fifo.pop_front()?;
+        let fetched_color_id = self.bg_fifo.pop_front()?;
+        let color_id = if self.lcdc & 0x01 != 0 {
+            fetched_color_id
+        } else {
+            0
+        };
 
         // Fine scrolling discards the first SCX % 8 pixels.
         if self.scx_discard > 0 {
@@ -575,10 +650,15 @@ impl Ppu {
             return result;
         }
 
+        if self.ly < 144 && self.dot < 80 {
+            self.tick_oam_scan(oam);
+        }
+
         self.dot += 1;
 
         if self.ly < 144 && self.dot == 80 {
-            self.prepare_line_sprites(oam);
+            self.line_sprites
+                .sort_by_key(|sprite| (sprite.x, sprite.oam_index));
             self.begin_bg_pipeline();
         }
 
@@ -753,6 +833,8 @@ impl Ppu {
 
 #[cfg(test)]
 mod tests {
+
+    use crate::{cartridge::Cartridge, gameboy::GameBoy};
 
     use super::*;
 
@@ -1175,5 +1257,313 @@ mod tests {
 
         // BG color 0 does NOT hide the OBJ.
         assert_eq!(ppu.framebuffer()[41], 3);
+    }
+
+    fn mode3_cycles_with_one_sprite_at(screen_x: u8) -> u16 {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+        let mut oam = [0u8; 0xA0];
+
+        // LCD + OBJ + BG.
+        ppu.write_register(0xFF40, 0x83);
+
+        // Sprite visible on LY 0.
+        oam[0] = 16;
+        oam[1] = screen_x + 8;
+        oam[2] = 1;
+        oam[3] = 0;
+
+        ppu.prepare_line_sprites(&oam);
+        ppu.begin_bg_pipeline();
+
+        let mut cycles = 0u16;
+
+        while ppu.pixel_x < 160 {
+            cycles += 1;
+
+            ppu.tick_bg_pipeline(&vram);
+
+            assert!(cycles < 400, "Mode 3 pipeline did not finish");
+        }
+
+        cycles
+    }
+
+    #[test]
+    fn obj_penalty_depends_on_bg_tile_alignment() {
+        let expected = [
+            // screen x, OBJ penalty
+            (0, 11),
+            (1, 10),
+            (2, 9),
+            (3, 8),
+            (4, 7),
+            (5, 6),
+            (6, 6),
+            (7, 6),
+        ];
+
+        for (screen_x, penalty) in expected {
+            let cycles = mode3_cycles_with_one_sprite_at(screen_x);
+
+            assert_eq!(
+                cycles,
+                172 + penalty,
+                "Unexpected OBJ penalty at screen x={screen_x}"
+            );
+        }
+    }
+
+    #[test]
+    fn second_obj_on_same_bg_tile_only_pays_six_dots() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+        let mut oam = [0u8; 0xA0];
+
+        // LCD + OBJ + BG.
+        ppu.write_register(0xFF40, 0x83);
+
+        // Sprite 0 starts at screen x = 0.
+        oam[0] = 16;
+        oam[1] = 8;
+        oam[2] = 1;
+
+        // Sprite 1 starts at screen x = 3.
+        // Both left edges are inside BG tile 0.
+        oam[4] = 16;
+        oam[5] = 11;
+        oam[6] = 2;
+
+        ppu.prepare_line_sprites(&oam);
+        ppu.begin_bg_pipeline();
+
+        let mut cycles = 0;
+
+        while ppu.pixel_x < 160 {
+            cycles += 1;
+            ppu.tick_bg_pipeline(&vram);
+        }
+
+        // Base Mode 3       = 172
+        // First OBJ at x=0  = +11
+        // Second same tile  = +6
+        assert_eq!(cycles, 189);
+    }
+
+    #[test]
+    fn obj_penalty_uses_window_tile_alignment() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+        let mut oam = [0u8; 0xA0];
+
+        // LCD + Window + OBJ + BG.
+        ppu.write_register(0xFF40, 0xA3);
+
+        // Window starts at screen x = 19.
+        ppu.write_register(0xFF4A, 0);
+        ppu.write_register(0xFF4B, 26);
+
+        // Sprite starts at screen x = 24.
+        oam[0] = 16;
+        oam[1] = 32;
+        oam[2] = 1;
+
+        ppu.prepare_line_sprites(&oam);
+        ppu.begin_bg_pipeline();
+
+        let mut cycles = 0;
+
+        while ppu.pixel_x < 160 {
+            cycles += 1;
+            ppu.tick_bg_pipeline(&vram);
+
+            assert!(cycles < 400);
+        }
+
+        // Base Mode 3    = 172
+        // Window restart =   6
+        // OBJ fetch      =   6
+        // Alignment wait =   0
+        assert_eq!(cycles, 184);
+    }
+
+    #[test]
+    fn bg_and_window_have_independent_obj_penalties() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+        let mut oam = [0u8; 0xA0];
+
+        ppu.write_register(0xFF40, 0xA3);
+        ppu.write_register(0xFF4A, 0);
+        ppu.write_register(0xFF4B, 26);
+
+        // First OBJ: BG tile 0, position 0.
+        oam[0] = 16;
+        oam[1] = 8;
+        oam[2] = 1;
+
+        // Second OBJ: Window tile 0, position 1.
+        oam[4] = 16;
+        oam[5] = 28;
+        oam[6] = 2;
+
+        ppu.prepare_line_sprites(&oam);
+        ppu.begin_bg_pipeline();
+
+        let mut cycles = 0;
+
+        while ppu.pixel_x < 160 {
+            cycles += 1;
+            ppu.tick_bg_pipeline(&vram);
+
+            assert!(cycles < 400);
+        }
+
+        // Base Mode 3    = 172
+        // First OBJ      =  11
+        // Window restart =   6
+        // Second OBJ     =  10
+        assert_eq!(cycles, 199);
+    }
+
+    #[test]
+    fn oam_scan_selects_one_entry_every_two_dots() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+        let mut oam = [0u8; 0xA0];
+
+        ppu.write_register(0xFF40, 0x93);
+
+        // OAM entry 0.
+        oam[0] = 16;
+        oam[1] = 20;
+        oam[2] = 1;
+
+        // OAM entry 1.
+        oam[4] = 16;
+        oam[5] = 30;
+        oam[6] = 2;
+
+        // First dot: no completed OAM entry.
+        ppu.tick(&vram, &oam);
+        assert_eq!(ppu.line_sprites.len(), 0);
+
+        // Second dot: first entry selected.
+        ppu.tick(&vram, &oam);
+        assert_eq!(ppu.line_sprites.len(), 1);
+
+        // Third dot: second entry not completed.
+        ppu.tick(&vram, &oam);
+        assert_eq!(ppu.line_sprites.len(), 1);
+
+        // Fourth dot: second entry selected.
+        ppu.tick(&vram, &oam);
+        assert_eq!(ppu.line_sprites.len(), 2);
+    }
+
+    #[test]
+    fn oam_scan_does_not_read_future_entries() {
+        let mut ppu = Ppu::new();
+        let vram = [0u8; 0x2000];
+        let mut oam = [0u8; 0xA0];
+
+        ppu.write_register(0xFF40, 0x93);
+
+        // Entry 0 is visible.
+        oam[0] = 16;
+        oam[1] = 20;
+
+        for _ in 0..2 {
+            ppu.tick(&vram, &oam);
+        }
+
+        assert_eq!(ppu.line_sprites.len(), 1);
+
+        // Modify entry 1 before the PPU scans it.
+        oam[4] = 16;
+        oam[5] = 30;
+
+        for _ in 0..2 {
+            ppu.tick(&vram, &oam);
+        }
+
+        assert_eq!(ppu.line_sprites.len(), 2);
+    }
+
+    fn run_mooneye_test(filename: &str) {
+        const MAX_STEPS: usize = 10_000_000;
+        const PASS_SIGNATURE: [u8; 6] = [3, 5, 8, 13, 21, 34];
+        const FAIL_SIGNATURE: [u8; 6] = [0x42; 6];
+        let path = format!("../../rom/tests/mooneye/{filename}");
+
+        let rom =
+            std::fs::read(&path).unwrap_or_else(|_| panic!("Mooneye test ROM not found: {path}"));
+
+        let cartridge = Cartridge::new(rom).unwrap();
+        let mut gb = GameBoy::new(cartridge);
+
+        // Simulate the LCD state after the DMG boot ROM.
+        gb.get_mut_bus().write8(0xFF40, 0x91);
+        gb.get_mut_bus().write8(0xFF47, 0xFC);
+        for _ in 0..MAX_STEPS {
+            gb.step();
+
+            let registers = &gb.get_cpu().get_registers();
+
+            let signature = [
+                registers.b,
+                registers.c,
+                registers.d,
+                registers.e,
+                registers.h,
+                registers.l,
+            ];
+
+            match signature {
+                PASS_SIGNATURE => return,
+                FAIL_SIGNATURE => {
+                    panic!("Mooneye test failed: {filename}");
+                }
+                _ => {}
+            }
+        }
+
+        eprintln!("PC:   {:#06X}", gb.get_cpu().get_registers().pc);
+        eprintln!("LCDC: {:#04X}", gb.get_bus().read8(0xFF40));
+        eprintln!("STAT: {:#04X}", gb.get_bus().read8(0xFF41));
+        eprintln!("LY:   {}", gb.get_bus().read8(0xFF44));
+        eprintln!("IF:   {:#04X}", gb.get_bus().read8(0xFF0F));
+        eprintln!("IE:   {:#04X}", gb.get_bus().read8(0xFFFF));
+        panic!("Mooneye test timed out: {filename}",);
+    }
+
+    #[test]
+    fn mooneye_ppu_intr_1_2_timing() {
+        run_mooneye_test("intr_1_2_timing-GS.gb");
+    }
+
+    #[test]
+    fn mooneye_ppu_intr_2_0_timing() {
+        run_mooneye_test("intr_2_0_timing.gb");
+    }
+
+    #[test]
+    fn mooneye_ppu_intr_2_mode0_timing() {
+        run_mooneye_test("intr_2_mode0_timing.gb");
+    }
+
+    #[test]
+    fn mooneye_ppu_intr_2_mode3_timing() {
+        run_mooneye_test("intr_2_mode3_timing.gb");
+    }
+
+    #[test]
+    fn mooneye_ppu_hblank_ly_scx_timing() {
+        run_mooneye_test("hblank_ly_scx_timing-GS.gb");
+    }
+
+    #[test]
+    fn mooneye_ppu_stat_irq_blocking() {
+        run_mooneye_test("stat_irq_blocking.gb");
     }
 }

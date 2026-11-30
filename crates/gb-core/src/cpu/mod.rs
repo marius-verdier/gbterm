@@ -27,6 +27,10 @@ impl Cpu {
         }
     }
 
+    pub fn get_registers(&self) -> &Registers {
+        &self.registers
+    }
+
     pub fn new_dmg() -> Self {
         let mut register = Registers::new();
 

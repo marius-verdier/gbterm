@@ -9,8 +9,8 @@ use gb_core::gameboy::GameBoy;
 const SCREEN_WIDTH: usize = 160;
 const SCREEN_HEIGHT: usize = 144;
 
-const SAVE_EVERY: u64 = 20;
-const MAX_FRAMES: u64 = 1500;
+const SAVE_EVERY: u64 = 30;
+const MAX_FRAMES: u64 = 120;
 
 fn save_framebuffer(
     path: &Path,
