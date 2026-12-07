@@ -485,20 +485,7 @@ impl Ppu {
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
-        let insert_blank = self.lcdc & 0x21 == 0x01
-            && self.window_y_triggered
-            && !self.fetching_window
-            && self.pixels_to_discard == 0
-            && (7..=166).contains(&self.wx)
-            && self.pixel_x == self.wx - 7
-            && self.bg_fifo.len() == 8;
-        let fetched_color_id = if insert_blank {
-            // A disabled window can still insert color zero at its WX match
-            // when the background FIFO is about to emit the start of a tile.
-            0
-        } else {
-            self.bg_fifo.pop_front()?
-        };
+        let fetched_color_id = self.bg_fifo.pop_front()?;
         let color_id = if self.lcdc & 0x01 != 0 {
             fetched_color_id
         } else {
@@ -1220,25 +1207,6 @@ mod tests {
             ppu.tick(&vram, &oam);
         }
         assert_eq!(ppu.framebuffer()[..8], [3, 3, 3, 3, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn a_disabled_window_inserts_color_zero_at_a_tile_boundary() {
-        let mut ppu = Ppu::new();
-        let mut vram = [0u8; 0x2000];
-        let oam = [0; 0xA0];
-        for row in vram[..16].chunks_exact_mut(2) {
-            row[0] = 0xFF;
-        }
-        ppu.write_register(0xFF47, 0xE4);
-        ppu.write_register(0xFF4B, 15);
-        ppu.write_register(0xFF40, 0x91);
-        for _ in 0..452 {
-            ppu.tick(&vram, &oam);
-        }
-        assert_eq!(ppu.framebuffer()[..8], [1; 8]);
-        assert_eq!(ppu.framebuffer()[8], 0);
-        assert_eq!(ppu.framebuffer()[9..160], [1; 151]);
     }
 
     #[test]
