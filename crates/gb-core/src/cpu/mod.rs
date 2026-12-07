@@ -2594,10 +2594,12 @@ mod tests {
     }
 
     fn run_blargg_test(filename: &str) {
-        let path = format!("../../rom/tests/blargg/{filename}");
-
-        let rom =
-            std::fs::read(&path).unwrap_or_else(|_| panic!("Blargg test ROM not found: {path}"));
+        let fixtures = std::env::var_os("GBTERM_BLARGG_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "../../rom/tests/blargg".into());
+        let path = fixtures.join(filename);
+        let rom = std::fs::read(&path)
+            .unwrap_or_else(|error| panic!("Blargg test ROM {}: {error}", path.display()));
 
         let cartridge = Cartridge::new(rom).unwrap();
         let mut gb = GameBoy::new(cartridge);

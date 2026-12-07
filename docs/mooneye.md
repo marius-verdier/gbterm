@@ -1,4 +1,19 @@
-# Mooneye DMG tests
+# DMG verification
+
+From a clean checkout with Python 3 and a Rust toolchain that supports edition 2024, run the same command as CI.
+
+```sh
+python3 scripts/verify_dmg.py
+```
+
+The first run downloads pinned public test fixtures and verifies their SHA-256 hashes.
+Verified downloads are reused under `target/`. The suite runs the workspace tests,
+including 15 Blargg CPU and timing ROMs, the Mooneye matrix on both DMG profiles, and
+`dmg-acid2` v1.0 on DMG-A/B/C. The Acid2 check compares all 23,040 pixels at the
+30th completed frame with the upstream DMG image. If frame 30 never arrives,
+the runner stops after 33,554,432 T-cycles and reports the ROM and the last PC.
+
+## Mooneye only
 
 Run the pinned suite from the repository root with Python 3 and a Rust toolchain that supports edition 2024.
 
@@ -6,7 +21,7 @@ Run the pinned suite from the repository root with Python 3 and a Rust toolchain
 python3 scripts/mooneye.py
 ```
 
-The first run downloads and verifies the archive and sprite-priority reference from Mooneye revision `31510e1`. Later runs reuse the verified downloads under `target/mooneye`. To run a subset, pass a ROM path fragment, such as `python3 scripts/mooneye.py acceptance/ppu`. The command returns a failure status for any failed case, missing fixture, timeout, or filter with zero matches. GitHub Actions runs the same command.
+The first run downloads and verifies the archive and sprite-priority reference from Mooneye revision `31510e1`. Later runs reuse the verified downloads under `target/mooneye`. To run a subset, pass a ROM path fragment, such as `python3 scripts/mooneye.py acceptance/ppu`. The command returns a failure status for any failed case, missing fixture, timeout, or filter with zero matches. The full CI command includes this Mooneye run.
 
 [Pinned release](https://gekkio.fi/files/mooneye-test-suite/mts-20260714-0944-31510e1/) · [Upstream result protocol](https://github.com/Gekkio/mooneye-test-suite/tree/31510e1#passfail-reporting)
 

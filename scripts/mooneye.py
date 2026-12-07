@@ -18,15 +18,16 @@ CACHE = ROOT / "target" / "mooneye" / REVISION
 REFERENCE = "sprite_priority-expected.png"
 
 
-def download(name, url, sha256):
-    path = CACHE / name
+def download(name, url, sha256, *, cache=CACHE):
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / name
     if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
         return path
     with urllib.request.urlopen(url, timeout=60) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != sha256:
         raise ValueError(f"SHA-256 mismatch for {url}")
-    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+    with tempfile.TemporaryDirectory(dir=cache) as temporary:
         verified = Path(temporary) / name
         verified.write_bytes(data)
         verified.replace(path)
@@ -38,7 +39,7 @@ def reference_frame(png):
     if png[:8] != b"\x89PNG\r\n\x1a\n" or png[16:29] != struct.pack(
         ">IIBBBBB", 160, 144, 2, 0, 0, 0, 0
     ):
-        raise ValueError("unexpected Mooneye reference PNG format")
+        raise ValueError("unexpected reference PNG format")
     offset = 8
     compressed = bytearray()
     while offset < len(png):
@@ -48,7 +49,7 @@ def reference_frame(png):
         offset += length + 12
     rows = zlib.decompress(compressed)
     if len(rows) != 144 * 41 or any(rows[::41]):
-        raise ValueError("unexpected Mooneye reference PNG scanlines")
+        raise ValueError("unexpected reference PNG scanlines")
     return bytes(
         3 - ((value >> shift) & 3)
         for row in range(144)
@@ -58,7 +59,6 @@ def reference_frame(png):
 
 
 def main():
-    CACHE.mkdir(parents=True, exist_ok=True)
     archive = download(
         f"{RELEASE}.tar.gz",
         f"https://gekkio.fi/files/mooneye-test-suite/{RELEASE}/{RELEASE}.tar.gz",
@@ -83,7 +83,7 @@ def main():
                 destination.write_bytes(rom.read())
         (fixtures / "sprite_priority.shades").write_bytes(reference_frame(reference.read_bytes()))
         return subprocess.run(
-            ["cargo", "run", "--release", "-p", "gb-core", "--example", "mooneye", "--", directory, *sys.argv[1:]],
+            ["cargo", "run", "--locked", "--release", "-p", "gb-core", "--example", "mooneye", "--", directory, *sys.argv[1:]],
             cwd=ROOT,
         ).returncode
 
