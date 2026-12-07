@@ -45,3 +45,12 @@ on the DMG-A/B/C profile at the ROM's `LD B,B` breakpoint, within the same
 cycle budget. The [initial results](mealybug-baseline.txt) fix the starting
 point for the PPU work. Promote a passing case to `required` in the
 [manifest](../scripts/mealybug-dmg.tsv) so any future mismatch fails CI.
+A missing fixture, invalid reference, or timeout fails CI for every case.
+
+| DMG-CPU B case | Initial differing pixels | Current differing pixels |
+| --- | ---: | ---: |
+| `m3_lcdc_bg_en_change` | 2,914 | 1,742 |
+| `m3_lcdc_win_en_change_multiple_wx` | 6,044 | 928 |
+
+Both cases still have raster timing mismatches. A successful verification
+command checks the existing baseline and reports these two known mismatches.
