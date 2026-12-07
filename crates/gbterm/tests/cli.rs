@@ -47,19 +47,41 @@ fn headless_rom_still_exports_four_pgm_frames() {
 }
 
 #[test]
-fn play_requires_a_terminal_and_explains_how_to_run_headless() {
+fn headless_with_no_rom_argument_exports_the_default_rom() {
     let dir = tempfile::tempdir().unwrap();
-    let rom_path = dir.path().join("game.gb");
-    fs::write(&rom_path, vec![0; 0x8000]).unwrap();
+    let rom_dir = dir.path().join("rom");
+    fs::create_dir(&rom_dir).unwrap();
+    let mut rom = vec![0; 0x8000];
+    rom[0x100..0x102].copy_from_slice(&[0x18, 0xFE]); // JR -2
+    fs::write(rom_dir.join("pokemon_red.gb"), rom).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_gbterm"))
         .current_dir(dir.path())
-        .arg(rom_path)
+        .arg("--headless")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.path().join("output/frames/frame_0120.pgm").is_file());
+}
+
+#[test]
+fn play_with_no_rom_argument_loads_the_default_rom_and_requires_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let rom_dir = dir.path().join("rom");
+    fs::create_dir(&rom_dir).unwrap();
+    fs::write(rom_dir.join("pokemon_red.gb"), vec![0; 0x8000]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gbterm"))
+        .current_dir(dir.path())
         .output()
         .unwrap();
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("terminal"), "{error}");
+    assert!(error.contains("play requires"), "{error}");
     assert!(error.contains("--headless"), "{error}");
     assert!(output.stdout.is_empty());
     assert!(!dir.path().join("output").exists());

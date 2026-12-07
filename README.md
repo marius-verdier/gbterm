@@ -6,6 +6,8 @@ gbterm runs monochrome Game Boy (DMG) ROMs in a terminal. Build with a Rust tool
 cargo run --release -p gbterm -- rom/pokemon_red.gb
 ```
 
+When you omit the ROM path, both play and `--headless` open `./rom/pokemon_red.gb` from the current working directory.
+
 Play in a Unix terminal that supports the Kitty keyboard protocol with key press and release events. Open a direct session in Kitty or in iTerm2 3.7 with **Settings › Profiles › Keys › General › Apps can change how keys are reported** enabled. iTerm2's tmux integration panes lack these keyboard modes. [Kitty protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) · [iTerm2 keyboard settings](https://iterm2.com/3.7/documentation-preferences-profiles-keys.html) · [iTerm2 terminal modes](https://iterm2.com/3.7/documentation-menu-items.html#session--terminal-state)
 
 The interactive CLI was tested through a pseudo-terminal that reports Kitty key events.

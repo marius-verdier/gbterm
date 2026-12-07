@@ -42,8 +42,10 @@ fn save_framebuffer(
     fs::write(path, data)
 }
 
-const USAGE: &str = "Usage: gbterm [--headless] <rom.gb>\n\
+const DEFAULT_ROM_PATH: &str = "./rom/pokemon_red.gb";
+const USAGE: &str = "Usage: gbterm [--headless] [rom.gb]\n\
     Play a Game Boy ROM in a terminal with Kitty keyboard enhancement.\n\
+    The ROM path defaults to ./rom/pokemon_red.gb.\n\
     --headless exports four PGM frames to output/frames.\n";
 
 enum Command {
@@ -55,20 +57,24 @@ enum Command {
 impl Command {
     fn parse() -> io::Result<Self> {
         let mut args = env::args_os().skip(1);
-        let first = args.next();
+        let Some(first) = args.next() else {
+            return Ok(Self::Play(DEFAULT_ROM_PATH.into()));
+        };
         let mut headless = false;
-        let rom = match first.as_deref().and_then(|arg| arg.to_str()) {
+        let rom = match first.to_str() {
             Some("-h" | "--help") if args.len() == 0 => return Ok(Self::Help),
             Some("--headless") => {
                 headless = true;
                 match args.next() {
                     Some(arg) if arg == "--" => args.next(),
                     Some(arg) if !arg.as_encoded_bytes().starts_with(b"-") => Some(arg),
-                    _ => None,
+                    Some(_) => None,
+                    None => Some(DEFAULT_ROM_PATH.into()),
                 }
             }
             Some("--") => args.next(),
-            _ => first.filter(|arg| !arg.as_encoded_bytes().starts_with(b"-")),
+            _ if !first.as_encoded_bytes().starts_with(b"-") => Some(first),
+            _ => None,
         };
 
         match rom.filter(|_| args.len() == 0).map(PathBuf::from) {
