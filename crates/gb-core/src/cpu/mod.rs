@@ -2,7 +2,8 @@ mod registers;
 
 use registers::Registers;
 
-use crate::bus::{Bus, Interrupt};
+use crate::bus::Bus;
+use crate::gameboy::DmgRevision;
 
 pub struct Cpu {
     registers: Registers,
@@ -32,32 +33,34 @@ impl Cpu {
     }
 
     pub fn new_dmg() -> Self {
-        let mut register = Registers::new();
+        Self::after_boot(DmgRevision::DmgAbc)
+    }
 
-        register.set_af(0x01B0);
-        register.set_bc(0x0013);
-        register.set_de(0x00D8);
-        register.set_hl(0x014D);
-        register.sp = 0xFFFE;
-        register.pc = 0x0100;
+    pub(crate) fn after_boot(revision: DmgRevision) -> Self {
+        let mut cpu = Self::new();
+        let registers = &mut cpu.registers;
+        let (af, bc, de, hl) = match revision {
+            DmgRevision::Dmg0 => (0x0100, 0xFF13, 0x00C1, 0x8403),
+            DmgRevision::DmgAbc => (0x01B0, 0x0013, 0x00D8, 0x014D),
+        };
+        registers.set_af(af);
+        registers.set_bc(bc);
+        registers.set_de(de);
+        registers.set_hl(hl);
+        registers.sp = 0xFFFE;
+        registers.pc = 0x0100;
+        cpu
+    }
 
-        Self {
-            registers: register,
-            ime: false,
-            ime_enable_delay: 0,
-            halted: false,
-            halt_bug: false,
-            stopped: false,
-            cycles_this_step: 0,
-        }
+    fn tcycle(&mut self, bus: &mut Bus) {
+        bus.tick();
+        self.cycles_this_step += 1;
     }
 
     fn mcycle(&mut self, bus: &mut Bus) {
         for _ in 0..4 {
-            bus.tick();
+            self.tcycle(bus);
         }
-
-        self.cycles_this_step += 4;
     }
 
     fn read8_timed(&mut self, bus: &mut Bus, address: u16) -> u8 {
@@ -66,6 +69,15 @@ impl Cpu {
     }
 
     fn write8_timed(&mut self, bus: &mut Bus, address: u16, value: u8) {
+        if address == 0xFF07 {
+            // TAC's gate sees the write before the final divider tick of the bus cycle.
+            for _ in 0..3 {
+                self.tcycle(bus);
+            }
+            bus.cpu_write8(address, value);
+            self.tcycle(bus);
+            return;
+        }
         self.mcycle(bus);
         bus.cpu_write8(address, value);
     }
@@ -97,21 +109,32 @@ impl Cpu {
         (high as u16) << 8 | low as u16
     }
 
-    fn service_interrupt(&mut self, bus: &mut Bus, interrupt: Interrupt) -> u8 {
+    fn service_interrupt(&mut self, bus: &mut Bus) -> u8 {
         self.ime = false;
         self.halted = false;
         self.ime_enable_delay = 0;
 
-        bus.clear_interrupt(interrupt);
-
         self.mcycle(bus);
         self.mcycle(bus);
 
-        self.push_word(bus, self.registers.pc);
+        let [high, low] = self.registers.pc.to_be_bytes();
+        self.registers.sp = self.registers.sp.wrapping_sub(1);
+        self.write8_timed(bus, self.registers.sp, high);
+
+        // The high-byte push can write IE before the interrupt vector is latched.
+        let vector = match bus.next_pending_interrupt() {
+            Some(interrupt) => {
+                bus.clear_interrupt(interrupt);
+                interrupt.vector()
+            }
+            None => 0,
+        };
+        self.registers.sp = self.registers.sp.wrapping_sub(1);
+        self.write8_timed(bus, self.registers.sp, low);
 
         self.mcycle(bus);
 
-        self.registers.pc = interrupt.vector();
+        self.registers.pc = vector;
 
         20
     }
@@ -783,15 +806,19 @@ impl Cpu {
     }
 
     pub fn step(&mut self, bus: &mut Bus) -> u8 {
+        self.step_with_opcode(bus).0
+    }
+
+    pub(crate) fn step_with_opcode(&mut self, bus: &mut Bus) -> (u8, Option<u8>) {
         self.cycles_this_step = 0;
         let pending = bus.next_pending_interrupt();
 
-        if let Some(interrupt) = pending {
+        if pending.is_some() {
             if self.ime {
-                let cycles = self.service_interrupt(bus, interrupt);
+                let cycles = self.service_interrupt(bus);
                 self.complete_cycles(bus, cycles);
 
-                return cycles;
+                return (cycles, None);
             }
 
             if self.halted {
@@ -803,7 +830,7 @@ impl Cpu {
             let cycles = 4;
             self.complete_cycles(bus, cycles);
 
-            return cycles;
+            return (cycles, None);
         }
 
         if self.stopped {
@@ -811,7 +838,7 @@ impl Cpu {
                 let cycles = 4;
                 self.complete_cycles(bus, cycles);
 
-                return cycles;
+                return (cycles, None);
             }
 
             self.stopped = false;
@@ -946,7 +973,9 @@ impl Cpu {
 
             0xFB => {
                 // EI
-                self.ime_enable_delay = 2;
+                if self.ime_enable_delay == 0 {
+                    self.ime_enable_delay = 2;
+                }
 
                 4
             }
@@ -1611,7 +1640,7 @@ impl Cpu {
 
         self.update_ime_delay();
 
-        cycles
+        (cycles, Some(opcode))
     }
 
     fn fetch_byte(&mut self, bus: &mut Bus) -> u8 {
@@ -1660,7 +1689,7 @@ impl Cpu {
 mod tests {
     use super::*;
     use crate::{
-        bus::test_utils::make_test_bus,
+        bus::{Interrupt, test_utils::make_test_bus},
         cartridge::{Cartridge, test_utils::make_test_rom},
         gameboy::GameBoy,
     };
@@ -1801,7 +1830,7 @@ mod tests {
         bus.request_interrupt(Interrupt::Timer);
         bus.enable_interrupt(Interrupt::Timer);
 
-        let cycles = cpu.service_interrupt(&mut bus, Interrupt::Timer);
+        let cycles = cpu.service_interrupt(&mut bus);
 
         assert_eq!(cpu.registers.pc, 0x0050);
         assert_eq!(cpu.registers.sp, 0xFFFC);
@@ -2518,6 +2547,7 @@ mod tests {
         let cartridge = Cartridge::new(rom).unwrap();
         let mut gb = GameBoy::new(cartridge);
 
+        gb.get_mut_bus().write8(0xFF04, 0);
         assert_eq!(gb.get_bus().read8(0xFF04), 0x00);
 
         // 64 NOPs × 4 T-cycles = 256 T-cycles
@@ -2686,7 +2716,7 @@ mod tests {
         // Start OAM DMA from C000.
         bus.write8(0xFF46, 0xC0);
 
-        assert!(bus.dma_active());
+        assert!(!bus.dma_active());
 
         // LD A,$42 = 8 T-cycles.
         cpu.step(&mut bus);

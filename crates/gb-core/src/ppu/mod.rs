@@ -92,6 +92,10 @@ pub struct Ppu {
     obj_fetch_wait: u8,
     obj_penalty_tiles: u32,
     obj_penalty_window_tiles: u32,
+
+    stat_visible_mode: PpuMode,
+    ly_coincidence: bool,
+    first_line_after_lcd_enable: bool,
 }
 
 impl Ppu {
@@ -158,7 +162,24 @@ impl Ppu {
 
             obj_penalty_tiles: 0,
             obj_penalty_window_tiles: 0,
+
+            stat_visible_mode: PpuMode::HBlank,
+            ly_coincidence: true,
+            first_line_after_lcd_enable: false,
         }
+    }
+
+    pub(crate) fn after_boot(ly: u8, dot: u16) -> Self {
+        let mut ppu = Self::new();
+        ppu.lcdc = 0x91;
+        ppu.bgp = 0xFC;
+        ppu.obp0 = 0xFF;
+        ppu.obp1 = 0xFF;
+        ppu.ly = ly;
+        ppu.dot = dot;
+        ppu.stat_visible_mode = ppu.current_mode();
+        ppu.update_ly_coincidence();
+        ppu
     }
 
     fn begin_bg_pipeline(&mut self) {
@@ -199,19 +220,33 @@ impl Ppu {
         self.obj_penalty_window_tiles = 0;
     }
 
-    fn take_obj_fetch_wait(&mut self, sprite: Sprite) -> u8 {
-        let screen_x = sprite.x.saturating_sub(8);
-
-        if sprite.x == 0 {
-            return 5;
+    fn update_ly_coincidence(&mut self) {
+        if self.lcd_enabled() {
+            let line_transition = self.dot == 0 && (1..144).contains(&self.ly);
+            self.ly_coincidence = !line_transition && self.ly == self.lyc;
         }
+    }
+
+    fn mode3_start_dot(&self) -> u16 {
+        if self.first_line_after_lcd_enable {
+            79
+        } else {
+            80
+        }
+    }
+
+    fn take_obj_fetch_wait(&mut self, sprite: Sprite) -> u8 {
+        let screen_x = i16::from(sprite.x) - 8;
         let (layer_x, considered_tile) = if self.fetching_window {
             let window_left = self.wx as i16 - 7;
-            let window_x = screen_x as i16 - window_left;
+            let window_x = screen_x - window_left;
 
             (window_x.max(0) as u8, &mut self.obj_penalty_window_tiles)
         } else {
-            (screen_x.wrapping_add(self.scx), &mut self.obj_penalty_tiles)
+            (
+                (screen_x + i16::from(self.scx)) as u8,
+                &mut self.obj_penalty_tiles,
+            )
         };
 
         let tile_index = (layer_x / 8) as u32;
@@ -234,7 +269,7 @@ impl Ppu {
             self.line_sprites.clear();
         }
 
-        if self.dot % 2 == 0 {
+        if self.dot.is_multiple_of(2) {
             return;
         }
 
@@ -494,8 +529,12 @@ impl Ppu {
             return PpuMode::VBlank;
         }
 
-        if self.dot < 80 {
-            PpuMode::OamScan
+        if self.dot < self.mode3_start_dot() {
+            if self.first_line_after_lcd_enable {
+                PpuMode::HBlank
+            } else {
+                PpuMode::OamScan
+            }
         } else if !self.mode3_finished {
             PpuMode::Drawing
         } else {
@@ -514,8 +553,9 @@ impl Ppu {
 
         let mode = self.current_mode();
 
-        let lyc_s = self.stat & 0x40 != 0 && self.ly == self.lyc;
-        let mode_2_s = self.stat & 0x20 != 0 && mode == PpuMode::OamScan;
+        let vblank_entry = self.ly == 144 && self.dot == 0;
+        let lyc_s = self.stat & 0x40 != 0 && self.ly_coincidence;
+        let mode_2_s = self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || vblank_entry);
         let mode_1_s = self.stat & 0x10 != 0 && mode == PpuMode::VBlank;
         let mode_0_s = self.stat & 0x08 != 0 && mode == PpuMode::HBlank;
 
@@ -523,6 +563,11 @@ impl Ppu {
     }
 
     fn update_stat_irq(&mut self) -> bool {
+        if !self.lcd_enabled() {
+            return false;
+        }
+        self.update_ly_coincidence();
+
         let new_line = self.stat_irq_signal();
 
         let request_interrupt = !self.stat_irq_line && new_line;
@@ -565,9 +610,9 @@ impl Ppu {
         match address {
             0xFF40 => self.lcdc,
             0xFF41 => {
-                let coincidence = if self.ly == self.lyc { 0x04 } else { 0x00 };
+                let coincidence = if self.ly_coincidence { 0x04 } else { 0x00 };
 
-                0x80 | (self.stat & 0x78) | coincidence | self.current_mode() as u8
+                0x80 | (self.stat & 0x78) | coincidence | self.stat_visible_mode as u8
             }
             0xFF42 => self.scy,
             0xFF43 => self.scx,
@@ -587,6 +632,7 @@ impl Ppu {
     pub fn write_register(&mut self, address: u16, value: u8) -> bool {
         match address {
             0xFF40 => {
+                let was_enabled = self.lcd_enabled();
                 self.lcdc = value;
 
                 if !self.lcd_enabled() {
@@ -595,6 +641,13 @@ impl Ppu {
 
                     self.window_line = 0;
                     self.window_y_triggered = false;
+                    self.first_line_after_lcd_enable = false;
+                } else if !was_enabled {
+                    self.first_line_after_lcd_enable = true;
+                }
+
+                if was_enabled != self.lcd_enabled() {
+                    self.stat_visible_mode = self.current_mode();
                 }
             }
             0xFF41 => self.stat = value & 0x78,
@@ -621,7 +674,12 @@ impl Ppu {
     pub fn tick(&mut self, vram: &[u8; 0x2000], oam: &[u8; 0xA0]) -> PpuTickResult {
         let mut result = PpuTickResult::default();
 
-        if self.ly < 144 && self.dot >= 80 && !self.mode3_finished {
+        if !self.lcd_enabled() {
+            return result;
+        }
+
+        let previous_mode = self.current_mode();
+        if self.current_mode() == PpuMode::Drawing {
             if let Some((x, color_id, obj_pixel)) = self.tick_bg_pipeline(vram) {
                 self.bg_line_color_ids[x as usize] = color_id;
 
@@ -646,26 +704,28 @@ impl Ppu {
             }
         }
 
-        if !self.lcd_enabled() {
-            return result;
-        }
-
-        if self.ly < 144 && self.dot < 80 {
+        if self.current_mode() == PpuMode::OamScan {
             self.tick_oam_scan(oam);
         }
 
         self.dot += 1;
 
-        if self.ly < 144 && self.dot == 80 {
-            self.line_sprites
-                .sort_by_key(|sprite| (sprite.x, sprite.oam_index));
+        if self.ly < 144 && self.dot == self.mode3_start_dot() {
+            if self.first_line_after_lcd_enable {
+                self.line_sprites.clear();
+            } else {
+                self.line_sprites
+                    .sort_by_key(|sprite| (sprite.x, sprite.oam_index));
+            }
             self.begin_bg_pipeline();
         }
 
-        if self.dot == 456 {
+        if self.dot == self.scanline_length() {
             self.dot = 0;
 
             self.ly += 1;
+
+            self.first_line_after_lcd_enable = false;
 
             if self.ly == 144 {
                 self.window_line = 0;
@@ -678,17 +738,44 @@ impl Ppu {
             }
         }
 
+        let new_mode = self.current_mode();
+        self.stat_visible_mode = match (previous_mode, new_mode) {
+            (PpuMode::HBlank, PpuMode::OamScan)
+            | (PpuMode::OamScan, PpuMode::Drawing)
+            | (PpuMode::Drawing, PpuMode::HBlank) => previous_mode,
+            _ => new_mode,
+        };
+
         result.request_stat = self.update_stat_irq();
 
         result
     }
 
+    fn scanline_length(&self) -> u16 {
+        if self.first_line_after_lcd_enable {
+            452
+        } else {
+            456
+        }
+    }
+
     pub fn cpu_can_access_vram(&self) -> bool {
-        self.current_mode() != PpuMode::Drawing
+        self.cpu_can_write_vram() && self.current_mode() != PpuMode::Drawing
+    }
+
+    pub(crate) fn cpu_can_write_vram(&self) -> bool {
+        self.stat_visible_mode != PpuMode::Drawing
     }
 
     pub fn cpu_can_access_oam(&self) -> bool {
-        !matches!(self.current_mode(), PpuMode::OamScan | PpuMode::Drawing)
+        self.stat_visible_mode != PpuMode::Drawing
+            && !matches!(self.current_mode(), PpuMode::OamScan | PpuMode::Drawing)
+    }
+
+    pub(crate) fn cpu_can_write_oam(&self) -> bool {
+        self.stat_visible_mode != PpuMode::Drawing
+            && !(self.stat_visible_mode == PpuMode::OamScan
+                && self.current_mode() == PpuMode::OamScan)
     }
 
     fn bg_palette_color(&self, color_id: u8) -> u8 {
@@ -719,6 +806,7 @@ impl Ppu {
         line >= sprite_y && line < sprite_y + height
     }
 
+    #[cfg(test)]
     fn sprites_on_scanline(&self, oam: &[u8; 0xA0]) -> Vec<Sprite> {
         let mut sprites = Vec::with_capacity(10);
 
@@ -747,6 +835,7 @@ impl Ppu {
         }
     }
 
+    #[cfg(test)]
     fn prepare_line_sprites(&mut self, oam: &[u8; 0xA0]) {
         self.line_sprites = self.sprites_on_scanline(oam);
 
@@ -834,8 +923,6 @@ impl Ppu {
 #[cfg(test)]
 mod tests {
 
-    use crate::{cartridge::Cartridge, gameboy::GameBoy};
-
     use super::*;
 
     #[test]
@@ -881,30 +968,32 @@ mod tests {
 
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
-        // Start of line: Mode 2.
-        assert_eq!(ppu.read_register(0xFF41) & 0b11, 2);
+        // LCD enable starts line 0 in Mode 0.
+        assert_eq!(ppu.current_mode(), PpuMode::HBlank);
 
-        for _ in 0..80 {
+        for _ in 0..78 {
             ppu.tick(&vram, &oam);
         }
+        assert_eq!(ppu.current_mode(), PpuMode::HBlank);
 
-        // Drawing starts after 80 dots.
-        assert_eq!(ppu.read_register(0xFF41) & 0b11, 3);
+        // The first line goes straight into drawing at dot 79.
+        ppu.tick(&vram, &oam);
+        assert_eq!(ppu.current_mode(), PpuMode::Drawing);
 
         for _ in 0..172 {
             ppu.tick(&vram, &oam);
         }
 
         // HBlank starts after Mode 3.
-        assert_eq!(ppu.read_register(0xFF41) & 0b11, 0);
+        assert_eq!(ppu.current_mode(), PpuMode::HBlank);
 
-        for _ in 0..204 {
+        for _ in 0..201 {
             ppu.tick(&vram, &oam);
         }
 
         // Next visible line starts in Mode 2.
         assert_eq!(ppu.read_register(0xFF44), 1);
-        assert_eq!(ppu.read_register(0xFF41) & 0b11, 2);
+        assert_eq!(ppu.current_mode(), PpuMode::OamScan);
     }
 
     #[test]
@@ -915,7 +1004,7 @@ mod tests {
         let oam = [0; 0xA0];
         ppu.write_register(0xFF40, 0x80);
 
-        for _ in 0..(456 * 143) {
+        for _ in 0..(452 + 456 * 142) {
             let result = ppu.tick(&vram, &oam);
             assert!(!result.request_vblank);
         }
@@ -1072,7 +1161,7 @@ mod tests {
 
     #[test]
     fn fifo_drives_mode3_end() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1089,17 +1178,29 @@ mod tests {
         assert_eq!(ppu.read_register(0xFF41) & 0b11, PpuMode::Drawing as u8,);
 
         // The 172nd pipeline cycle outputs pixel 160.
+
         let result = ppu.tick(&vram, &oam);
 
         assert!(result.render_scanline);
         assert_eq!(ppu.dot, 252);
+
+        // The internal pipeline has finished.
+        assert_eq!(ppu.current_mode(), PpuMode::HBlank);
+
+        // STAT still exposes Mode 3.
+        assert_eq!(ppu.read_register(0xFF41) & 0b11, PpuMode::Drawing as u8,);
+
+        // STAT catches up on the next dot.
+        ppu.tick(&vram, &oam);
+
+        assert_eq!(ppu.dot, 253);
 
         assert_eq!(ppu.read_register(0xFF41) & 0b11, PpuMode::HBlank as u8,);
     }
 
     #[test]
     fn fifo_scx_penalty_delays_real_hblank() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1118,14 +1219,20 @@ mod tests {
         let result = ppu.tick(&vram, &oam);
 
         assert!(result.render_scanline);
-        assert_eq!(ppu.dot, 257);
 
+        assert_eq!(ppu.dot, 257);
+        assert_eq!(ppu.current_mode(), PpuMode::HBlank);
+        assert_eq!(ppu.read_register(0xFF41) & 0b11, PpuMode::Drawing as u8,);
+
+        ppu.tick(&vram, &oam);
+        assert_eq!(ppu.dot, 258);
+        assert_eq!(ppu.current_mode(), PpuMode::HBlank);
         assert_eq!(ppu.read_register(0xFF41) & 0b11, PpuMode::HBlank as u8,);
     }
 
     #[test]
     fn caches_visible_sprites_when_mode3_starts() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1154,7 +1261,7 @@ mod tests {
 
     #[test]
     fn mode3_cache_contains_at_most_ten_sprites() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1178,7 +1285,7 @@ mod tests {
 
     #[test]
     fn obj_fifo_renders_sprite_pixel() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let mut vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1211,7 +1318,7 @@ mod tests {
 
     #[test]
     fn obj_fifo_respects_bg_priority() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let mut vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1428,7 +1535,7 @@ mod tests {
 
     #[test]
     fn oam_scan_selects_one_entry_every_two_dots() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1463,7 +1570,7 @@ mod tests {
 
     #[test]
     fn oam_scan_does_not_read_future_entries() {
-        let mut ppu = Ppu::new();
+        let mut ppu = Ppu::after_boot(0, 0);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1488,82 +1595,5 @@ mod tests {
         }
 
         assert_eq!(ppu.line_sprites.len(), 2);
-    }
-
-    fn run_mooneye_test(filename: &str) {
-        const MAX_STEPS: usize = 10_000_000;
-        const PASS_SIGNATURE: [u8; 6] = [3, 5, 8, 13, 21, 34];
-        const FAIL_SIGNATURE: [u8; 6] = [0x42; 6];
-        let path = format!("../../rom/tests/mooneye/{filename}");
-
-        let rom =
-            std::fs::read(&path).unwrap_or_else(|_| panic!("Mooneye test ROM not found: {path}"));
-
-        let cartridge = Cartridge::new(rom).unwrap();
-        let mut gb = GameBoy::new(cartridge);
-
-        // Simulate the LCD state after the DMG boot ROM.
-        gb.get_mut_bus().write8(0xFF40, 0x91);
-        gb.get_mut_bus().write8(0xFF47, 0xFC);
-        for _ in 0..MAX_STEPS {
-            gb.step();
-
-            let registers = &gb.get_cpu().get_registers();
-
-            let signature = [
-                registers.b,
-                registers.c,
-                registers.d,
-                registers.e,
-                registers.h,
-                registers.l,
-            ];
-
-            match signature {
-                PASS_SIGNATURE => return,
-                FAIL_SIGNATURE => {
-                    panic!("Mooneye test failed: {filename}");
-                }
-                _ => {}
-            }
-        }
-
-        eprintln!("PC:   {:#06X}", gb.get_cpu().get_registers().pc);
-        eprintln!("LCDC: {:#04X}", gb.get_bus().read8(0xFF40));
-        eprintln!("STAT: {:#04X}", gb.get_bus().read8(0xFF41));
-        eprintln!("LY:   {}", gb.get_bus().read8(0xFF44));
-        eprintln!("IF:   {:#04X}", gb.get_bus().read8(0xFF0F));
-        eprintln!("IE:   {:#04X}", gb.get_bus().read8(0xFFFF));
-        panic!("Mooneye test timed out: {filename}",);
-    }
-
-    #[test]
-    fn mooneye_ppu_intr_1_2_timing() {
-        run_mooneye_test("intr_1_2_timing-GS.gb");
-    }
-
-    #[test]
-    fn mooneye_ppu_intr_2_0_timing() {
-        run_mooneye_test("intr_2_0_timing.gb");
-    }
-
-    #[test]
-    fn mooneye_ppu_intr_2_mode0_timing() {
-        run_mooneye_test("intr_2_mode0_timing.gb");
-    }
-
-    #[test]
-    fn mooneye_ppu_intr_2_mode3_timing() {
-        run_mooneye_test("intr_2_mode3_timing.gb");
-    }
-
-    #[test]
-    fn mooneye_ppu_hblank_ly_scx_timing() {
-        run_mooneye_test("hblank_ly_scx_timing-GS.gb");
-    }
-
-    #[test]
-    fn mooneye_ppu_stat_irq_blocking() {
-        run_mooneye_test("stat_irq_blocking.gb");
     }
 }

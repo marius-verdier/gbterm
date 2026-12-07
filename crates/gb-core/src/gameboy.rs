@@ -1,5 +1,12 @@
 use crate::{bus::Bus, cartridge::Cartridge, cpu::Cpu};
 
+/// Original Game Boy revisions with distinct post-boot state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmgRevision {
+    Dmg0,
+    DmgAbc,
+}
+
 pub struct GameBoy {
     cpu: Cpu,
     bus: Bus,
@@ -7,14 +14,23 @@ pub struct GameBoy {
 
 impl GameBoy {
     pub fn new(cartridge: Cartridge) -> Self {
+        Self::with_dmg_revision(cartridge, DmgRevision::DmgAbc)
+    }
+
+    pub fn with_dmg_revision(cartridge: Cartridge, revision: DmgRevision) -> Self {
         Self {
-            cpu: Cpu::new_dmg(),
-            bus: Bus::new(cartridge),
+            cpu: Cpu::after_boot(revision),
+            bus: Bus::after_boot(cartridge, revision),
         }
     }
 
     pub fn step(&mut self) -> u8 {
         self.cpu.step(&mut self.bus)
+    }
+
+    /// Returns the elapsed T-cycles and the opcode executed, if any.
+    pub fn step_with_opcode(&mut self) -> (u8, Option<u8>) {
+        self.cpu.step_with_opcode(&mut self.bus)
     }
 
     pub fn get_bus(&self) -> &Bus {

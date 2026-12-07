@@ -30,7 +30,9 @@ pub fn ram_size_bytes(code: u8) -> Option<usize> {
 pub enum CartridgeType {
     RomOnly,
     Mbc1,
+    Mbc2,
     Mbc3RamBattery,
+    Mbc5 { rumble: bool },
     Unknown(u8),
 }
 
@@ -40,6 +42,9 @@ pub struct Cartridge {
     header: CartridgeHeader,
     // rom
     active_bank: u8,
+    upper_bank: u8,
+    mbc1_mode: bool,
+    mbc1_multicart: bool,
     // ram
     ram_enabled: bool,
     active_ram_bank: u8,
@@ -67,8 +72,11 @@ impl CartridgeType {
     pub fn from_code(code: u8) -> Self {
         match code {
             0x00 => Self::RomOnly,
-            0x01 => Self::Mbc1,
+            0x01..=0x03 => Self::Mbc1,
+            0x05 | 0x06 => Self::Mbc2,
             0x13 => Self::Mbc3RamBattery,
+            0x19..=0x1B => Self::Mbc5 { rumble: false },
+            0x1C..=0x1E => Self::Mbc5 { rumble: true },
             _ => Self::Unknown(code),
         }
     }
@@ -78,13 +86,27 @@ impl Cartridge {
     pub fn new(rom: Vec<u8>) -> Option<Self> {
         let header = CartridgeHeader::parse(&rom)?;
 
-        let ram = vec![0x00; header.ram_size];
+        let mbc1_multicart = matches!(header.cartridge_type, CartridgeType::Mbc1)
+            && header.rom_size == 0x100000
+            && rom.get(0x40104..0x40134) == rom.get(0x104..0x134)
+            && header.checksum_valid();
+        let ram = vec![
+            0;
+            if matches!(header.cartridge_type, CartridgeType::Mbc2) {
+                512
+            } else {
+                header.ram_size
+            }
+        ];
         Some(Self {
             rom,
             ram,
             header,
             // rom
             active_bank: 1u8,
+            upper_bank: 0,
+            mbc1_mode: false,
+            mbc1_multicart,
             // ram
             ram_enabled: false,
             active_ram_bank: 0,
@@ -118,72 +140,100 @@ impl Cartridge {
 
     pub fn read(&self, address: u16) -> Option<u8> {
         match address {
-            ROM_BANK_0_START..=ROM_BANK_0_END => self.rom.get(usize::from(address)).copied(),
-
-            ROM_SWITCHABLE_BANK_START..=ROM_SWITCHABLE_BANK_END => {
-                let bank_start = ROM_BANK_SIZE * usize::from(self.active_bank);
-                let offset_in_bank = usize::from(address - ROM_SWITCHABLE_BANK_START);
-                let index = bank_start + offset_in_bank;
-
-                self.rom.get(index).copied()
+            ROM_BANK_0_START..=ROM_SWITCHABLE_BANK_END => {
+                let bank = self.rom_bank(address >= ROM_SWITCHABLE_BANK_START);
+                let offset = usize::from(address) & (ROM_BANK_SIZE - 1);
+                self.rom.get(bank * ROM_BANK_SIZE + offset).copied()
             }
-
-            EXTERNAL_RAM_START..=EXTERNAL_RAM_END => {
-                if !self.ram_enabled {
-                    return None;
+            EXTERNAL_RAM_START..=EXTERNAL_RAM_END => self.ram_index(address).map(|index| {
+                let value = self.ram[index];
+                if matches!(self.header.cartridge_type, CartridgeType::Mbc2) {
+                    value | 0xF0
+                } else {
+                    value
                 }
-
-                let bank_start = RAM_BANK_SIZE * usize::from(self.active_ram_bank);
-                let offset_in_bank = usize::from(address - EXTERNAL_RAM_START);
-                let index = bank_start + offset_in_bank;
-
-                self.ram.get(index).copied()
-            }
-
+            }),
             _ => None,
         }
     }
 
-    pub fn write(&mut self, address: u16, value: u8) {
-        if let CartridgeType::Mbc3RamBattery = &self.header.cartridge_type {
-            match address {
-                MBC3_ROM_BANK_SELECT_START..=MBC3_ROM_BANK_SELECT_END => {
-                    let usable_value = match value & MBC3_ROM_BANK_MASK {
-                        0x00 => 1u8,
-                        v => v,
-                    };
-
-                    self.active_bank = usable_value;
+    fn rom_bank(&self, switchable: bool) -> usize {
+        let low = usize::from(self.active_bank);
+        let upper = usize::from(self.upper_bank);
+        let bank = match self.header.cartridge_type {
+            CartridgeType::Mbc1 => {
+                let shift = if self.mbc1_multicart { 4 } else { 5 };
+                if switchable {
+                    (upper << shift) | (low & ((1 << shift) - 1))
+                } else if self.mbc1_mode {
+                    upper << shift
+                } else {
+                    0
                 }
-
-                MBC3_RAM_ENABLE_START..=MBC3_RAM_ENABLE_END => {
-                    let usable_value = value & MBC3_RAM_ENABLE_MASK;
-
-                    self.ram_enabled = usable_value == MBC3_RAM_ENABLE_VALUE;
-                }
-
-                EXTERNAL_RAM_START..=EXTERNAL_RAM_END => {
-                    if !self.ram_enabled {
-                        return;
-                    }
-
-                    let bank_start = RAM_BANK_SIZE * usize::from(self.active_ram_bank);
-                    let offset_in_bank = usize::from(address - EXTERNAL_RAM_START);
-                    let index = bank_start + offset_in_bank;
-                    if let Some(byte) = self.ram.get_mut(index) {
-                        *byte = value;
-                    }
-                }
-
-                MBC3_RAM_BANK_SELECT_START..=MBC3_RAM_BANK_SELECT_END => match value {
-                    0x00..=0x03 => {
-                        self.active_ram_bank = value;
-                    }
-                    _ => {} // RTC
-                },
-
-                _ => {}
             }
+            CartridgeType::Mbc2 if switchable => low,
+            CartridgeType::Mbc5 { .. } if switchable => (upper << 8) | low,
+            _ => return if switchable { low } else { 0 },
+        };
+        bank & (self.header.rom_size / ROM_BANK_SIZE - 1)
+    }
+
+    fn ram_index(&self, address: u16) -> Option<usize> {
+        if !self.ram_enabled || self.ram.is_empty() {
+            return None;
+        }
+        let offset = usize::from(address - EXTERNAL_RAM_START);
+        let index = match self.header.cartridge_type {
+            CartridgeType::Mbc1 | CartridgeType::Mbc5 { .. } => {
+                let bank = if matches!(self.header.cartridge_type, CartridgeType::Mbc1) {
+                    if self.mbc1_mode { self.upper_bank } else { 0 }
+                } else {
+                    self.active_ram_bank
+                };
+                (usize::from(bank) * RAM_BANK_SIZE + offset) & (self.ram.len() - 1)
+            }
+            CartridgeType::Mbc2 => offset & 0x1FF,
+            _ => usize::from(self.active_ram_bank) * RAM_BANK_SIZE + offset,
+        };
+        (index < self.ram.len()).then_some(index)
+    }
+
+    pub fn write(&mut self, address: u16, value: u8) {
+        if (EXTERNAL_RAM_START..=EXTERNAL_RAM_END).contains(&address) {
+            if let Some(index) = self.ram_index(address) {
+                self.ram[index] = value;
+            }
+            return;
+        }
+
+        let ram_enable = value & 0x0F == 0x0A;
+        match self.header.cartridge_type {
+            CartridgeType::Mbc1 => match address {
+                0x0000..=0x1FFF => self.ram_enabled = ram_enable,
+                0x2000..=0x3FFF => self.active_bank = (value & 0x1F).max(1),
+                0x4000..=0x5FFF => self.upper_bank = value & 3,
+                0x6000..=0x7FFF => self.mbc1_mode = value & 1 != 0,
+                _ => {}
+            },
+            CartridgeType::Mbc2 => match address {
+                0x0000..=0x3FFF if address & 0x100 == 0 => self.ram_enabled = ram_enable,
+                0x0000..=0x3FFF => self.active_bank = (value & 0x0F).max(1),
+                _ => {}
+            },
+            CartridgeType::Mbc3RamBattery => match address {
+                0x0000..=0x1FFF => self.ram_enabled = ram_enable,
+                0x2000..=0x3FFF => self.active_bank = (value & 0x7F).max(1),
+                0x4000..=0x5FFF if value <= 3 => self.active_ram_bank = value,
+                _ => {}
+            },
+            CartridgeType::Mbc5 { rumble } => match address {
+                0x0000..=0x1FFF => self.ram_enabled = value == 0x0A,
+                0x2000..=0x2FFF => self.active_bank = value,
+                0x3000..=0x3FFF => self.upper_bank = value & 1,
+                0x4000..=0x5FFF => self.active_ram_bank = value & if rumble { 7 } else { 15 },
+                _ => {}
+            },
+            CartridgeType::RomOnly | CartridgeType::Unknown(_) => {}
         }
     }
 }

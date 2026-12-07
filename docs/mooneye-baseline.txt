@@ -1,0 +1,190 @@
+FAIL dmg-0 acceptance/add_sp_e_timing.gb (timeout at PC 0x0152)
+PASS dmg-0 acceptance/bits/mem_oam.gb
+PASS dmg-0 acceptance/bits/reg_f.gb
+FAIL dmg-0 acceptance/bits/unused_hwio-GS.gb (failure signature at PC 0x4846)
+FAIL dmg-0 acceptance/boot_div-dmg0.gb (failure signature at PC 0x4a81)
+FAIL dmg-0 acceptance/boot_hwio-dmg0.gb (failure signature at PC 0x4846)
+FAIL dmg-0 acceptance/boot_regs-dmg0.gb (failure signature at PC 0x4a81)
+FAIL dmg-0 acceptance/call_cc_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/call_cc_timing2.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/call_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/call_timing2.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/di_timing-GS.gb (timeout at PC 0x015a)
+PASS dmg-0 acceptance/div_timing.gb
+FAIL dmg-0 acceptance/ei_sequence.gb (failure signature at PC 0x4a81)
+PASS dmg-0 acceptance/ei_timing.gb
+FAIL dmg-0 acceptance/halt_ime0_ei.gb (timeout at PC 0x0160)
+FAIL dmg-0 acceptance/halt_ime0_nointr_timing.gb (timeout at PC 0x0153)
+PASS dmg-0 acceptance/halt_ime1_timing.gb
+FAIL dmg-0 acceptance/halt_ime1_timing2-GS.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/if_ie_registers.gb (failure signature at PC 0x4a81)
+PASS dmg-0 acceptance/instr/daa.gb
+FAIL dmg-0 acceptance/interrupts/ie_push.gb (failure signature at PC 0x4846)
+PASS dmg-0 acceptance/intr_timing.gb
+FAIL dmg-0 acceptance/jp_cc_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/jp_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ld_hl_sp_e_timing.gb (timeout at PC 0x0153)
+PASS dmg-0 acceptance/oam_dma/basic.gb
+FAIL dmg-0 acceptance/oam_dma/reg_read.gb (failure signature at PC 0x4846)
+FAIL dmg-0 acceptance/oam_dma/sources-GS.gb (failure signature at PC 0x48e6)
+FAIL dmg-0 acceptance/oam_dma_restart.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/oam_dma_start.gb (failure signature at PC 0x4a81)
+FAIL dmg-0 acceptance/oam_dma_timing.gb (timeout at PC 0x0153)
+PASS dmg-0 acceptance/pop_timing.gb
+FAIL dmg-0 acceptance/ppu/hblank_ly_scx_timing-GS.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ppu/intr_1_2_timing-GS.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ppu/intr_2_0_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ppu/intr_2_mode0_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ppu/intr_2_mode0_timing_sprites.gb (failure signature at PC 0x4846)
+FAIL dmg-0 acceptance/ppu/intr_2_mode3_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ppu/intr_2_oam_ok_timing.gb (timeout at PC 0x0153)
+FAIL dmg-0 acceptance/ppu/lcdon_timing-GS.gb (failure signature at PC 0x4c8e)
+FAIL dmg-0 acceptance/ppu/lcdon_write_timing-GS.gb (failure signature at PC 0x4943)
+FAIL dmg-0 acceptance/ppu/stat_lyc_onoff.gb (timeout at PC 0x0160)
+FAIL dmg-0 acceptance/ppu/vblank_stat_intr-GS.gb (timeout at PC 0x0168)
+FAIL dmg-0 acceptance/push_timing.gb (timeout at PC 0x0153)
+PASS dmg-0 acceptance/rapid_di_ei.gb
+FAIL dmg-0 acceptance/ret_cc_timing.gb (timeout at PC 0x015c)
+FAIL dmg-0 acceptance/ret_timing.gb (timeout at PC 0x015c)
+PASS dmg-0 acceptance/reti_intr_timing.gb
+FAIL dmg-0 acceptance/reti_timing.gb (timeout at PC 0x015c)
+FAIL dmg-0 acceptance/rst_timing.gb (timeout at PC 0x0153)
+PASS dmg-0 acceptance/timer/div_write.gb
+FAIL dmg-0 acceptance/timer/rapid_toggle.gb (failure signature at PC 0x4a81)
+PASS dmg-0 acceptance/timer/tim00.gb
+PASS dmg-0 acceptance/timer/tim00_div_trigger.gb
+PASS dmg-0 acceptance/timer/tim01.gb
+PASS dmg-0 acceptance/timer/tim01_div_trigger.gb
+PASS dmg-0 acceptance/timer/tim10.gb
+PASS dmg-0 acceptance/timer/tim10_div_trigger.gb
+PASS dmg-0 acceptance/timer/tim11.gb
+PASS dmg-0 acceptance/timer/tim11_div_trigger.gb
+PASS dmg-0 acceptance/timer/tima_reload.gb
+PASS dmg-0 acceptance/timer/tima_write_reloading.gb
+PASS dmg-0 acceptance/timer/tma_write_reloading.gb
+FAIL dmg-0 emulator-only/mbc1/bits_bank1.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc1/bits_bank2.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc1/bits_mode.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc1/bits_ramg.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc1/multicart_rom_8Mb.gb (failure signature at PC 0x4057)
+FAIL dmg-0 emulator-only/mbc1/ram_256kb.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc1/ram_64kb.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc1/rom_16Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc1/rom_1Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc1/rom_2Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc1/rom_4Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc1/rom_512kb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc1/rom_8Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc2/bits_ramg.gb (failure signature at PC 0x4956)
+FAIL dmg-0 emulator-only/mbc2/bits_romb.gb (failure signature at PC 0x4846)
+PASS dmg-0 emulator-only/mbc2/bits_unused.gb
+FAIL dmg-0 emulator-only/mbc2/ram.gb (failure signature at PC 0x4846)
+FAIL dmg-0 emulator-only/mbc2/rom_1Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc2/rom_2Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc2/rom_512kb.gb (failure signature at PC 0x4847)
+FAIL dmg-0 emulator-only/mbc5/rom_16Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_1Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_2Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_32Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_4Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_512kb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_64Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-0 emulator-only/mbc5/rom_8Mb.gb (failure signature at PC 0x4848)
+PASS dmg-0 manual-only/sprite_priority.gb
+dmg-0 25/93 passed
+FAIL dmg-abc acceptance/add_sp_e_timing.gb (timeout at PC 0x0152)
+PASS dmg-abc acceptance/bits/mem_oam.gb
+PASS dmg-abc acceptance/bits/reg_f.gb
+FAIL dmg-abc acceptance/bits/unused_hwio-GS.gb (failure signature at PC 0x4846)
+FAIL dmg-abc acceptance/boot_div-dmgABCmgb.gb (failure signature at PC 0x4a81)
+FAIL dmg-abc acceptance/boot_hwio-dmgABCmgb.gb (failure signature at PC 0x4846)
+PASS dmg-abc acceptance/boot_regs-dmgABC.gb
+FAIL dmg-abc acceptance/call_cc_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/call_cc_timing2.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/call_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/call_timing2.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/di_timing-GS.gb (timeout at PC 0x015a)
+PASS dmg-abc acceptance/div_timing.gb
+FAIL dmg-abc acceptance/ei_sequence.gb (failure signature at PC 0x4a81)
+PASS dmg-abc acceptance/ei_timing.gb
+FAIL dmg-abc acceptance/halt_ime0_ei.gb (timeout at PC 0x0160)
+FAIL dmg-abc acceptance/halt_ime0_nointr_timing.gb (timeout at PC 0x0153)
+PASS dmg-abc acceptance/halt_ime1_timing.gb
+FAIL dmg-abc acceptance/halt_ime1_timing2-GS.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/if_ie_registers.gb (failure signature at PC 0x4a81)
+PASS dmg-abc acceptance/instr/daa.gb
+FAIL dmg-abc acceptance/interrupts/ie_push.gb (failure signature at PC 0x4846)
+PASS dmg-abc acceptance/intr_timing.gb
+FAIL dmg-abc acceptance/jp_cc_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/jp_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ld_hl_sp_e_timing.gb (timeout at PC 0x0153)
+PASS dmg-abc acceptance/oam_dma/basic.gb
+FAIL dmg-abc acceptance/oam_dma/reg_read.gb (failure signature at PC 0x4846)
+FAIL dmg-abc acceptance/oam_dma/sources-GS.gb (failure signature at PC 0x48e6)
+FAIL dmg-abc acceptance/oam_dma_restart.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/oam_dma_start.gb (failure signature at PC 0x4a81)
+FAIL dmg-abc acceptance/oam_dma_timing.gb (timeout at PC 0x0153)
+PASS dmg-abc acceptance/pop_timing.gb
+FAIL dmg-abc acceptance/ppu/hblank_ly_scx_timing-GS.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ppu/intr_1_2_timing-GS.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ppu/intr_2_0_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ppu/intr_2_mode0_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ppu/intr_2_mode0_timing_sprites.gb (failure signature at PC 0x4846)
+FAIL dmg-abc acceptance/ppu/intr_2_mode3_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ppu/intr_2_oam_ok_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/ppu/lcdon_timing-GS.gb (failure signature at PC 0x4c8e)
+FAIL dmg-abc acceptance/ppu/lcdon_write_timing-GS.gb (failure signature at PC 0x4943)
+FAIL dmg-abc acceptance/ppu/stat_irq_blocking.gb (timeout at PC 0x015a)
+FAIL dmg-abc acceptance/ppu/stat_lyc_onoff.gb (timeout at PC 0x0160)
+FAIL dmg-abc acceptance/ppu/vblank_stat_intr-GS.gb (timeout at PC 0x0168)
+FAIL dmg-abc acceptance/push_timing.gb (timeout at PC 0x0153)
+PASS dmg-abc acceptance/rapid_di_ei.gb
+FAIL dmg-abc acceptance/ret_cc_timing.gb (timeout at PC 0x015c)
+FAIL dmg-abc acceptance/ret_timing.gb (timeout at PC 0x015c)
+PASS dmg-abc acceptance/reti_intr_timing.gb
+FAIL dmg-abc acceptance/reti_timing.gb (timeout at PC 0x015c)
+FAIL dmg-abc acceptance/rst_timing.gb (timeout at PC 0x0153)
+FAIL dmg-abc acceptance/serial/boot_sclk_align-dmgABCmgb.gb (failure signature at PC 0x4a81)
+PASS dmg-abc acceptance/timer/div_write.gb
+FAIL dmg-abc acceptance/timer/rapid_toggle.gb (failure signature at PC 0x4a81)
+PASS dmg-abc acceptance/timer/tim00.gb
+PASS dmg-abc acceptance/timer/tim00_div_trigger.gb
+PASS dmg-abc acceptance/timer/tim01.gb
+PASS dmg-abc acceptance/timer/tim01_div_trigger.gb
+PASS dmg-abc acceptance/timer/tim10.gb
+PASS dmg-abc acceptance/timer/tim10_div_trigger.gb
+PASS dmg-abc acceptance/timer/tim11.gb
+PASS dmg-abc acceptance/timer/tim11_div_trigger.gb
+PASS dmg-abc acceptance/timer/tima_reload.gb
+PASS dmg-abc acceptance/timer/tima_write_reloading.gb
+PASS dmg-abc acceptance/timer/tma_write_reloading.gb
+FAIL dmg-abc emulator-only/mbc1/bits_bank1.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc1/bits_bank2.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc1/bits_mode.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc1/bits_ramg.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc1/multicart_rom_8Mb.gb (failure signature at PC 0x4057)
+FAIL dmg-abc emulator-only/mbc1/ram_256kb.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc1/ram_64kb.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc1/rom_16Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc1/rom_1Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc1/rom_2Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc1/rom_4Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc1/rom_512kb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc1/rom_8Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc2/bits_ramg.gb (failure signature at PC 0x4956)
+FAIL dmg-abc emulator-only/mbc2/bits_romb.gb (failure signature at PC 0x4846)
+PASS dmg-abc emulator-only/mbc2/bits_unused.gb
+FAIL dmg-abc emulator-only/mbc2/ram.gb (failure signature at PC 0x4846)
+FAIL dmg-abc emulator-only/mbc2/rom_1Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc2/rom_2Mb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc2/rom_512kb.gb (failure signature at PC 0x4847)
+FAIL dmg-abc emulator-only/mbc5/rom_16Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_1Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_2Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_32Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_4Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_512kb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_64Mb.gb (failure signature at PC 0x4848)
+FAIL dmg-abc emulator-only/mbc5/rom_8Mb.gb (failure signature at PC 0x4848)
+PASS dmg-abc manual-only/sprite_priority.gb
+dmg-abc 26/95 passed

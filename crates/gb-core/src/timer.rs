@@ -11,8 +11,12 @@ pub struct Timer {
 
 impl Timer {
     pub fn new() -> Self {
+        Self::from_divider(0)
+    }
+
+    pub(crate) fn from_divider(divider: u16) -> Self {
         Self {
-            divider: 0u16,
+            divider,
 
             tima: 0u8,
             tma: 0u8,
