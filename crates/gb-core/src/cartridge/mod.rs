@@ -4,7 +4,7 @@ mod constants;
 pub(crate) mod test_utils;
 
 use constants::*;
-use std::io::Result;
+use std::io::{Error, ErrorKind, Result};
 use std::path;
 
 pub fn rom_size_bytes(code: u8) -> Option<usize> {
@@ -118,8 +118,8 @@ impl Cartridge {
     pub fn from_rom_file(path: impl AsRef<path::Path>) -> Result<Self> {
         let rom = std::fs::read(path)?;
 
-        let cartridge = Self::new(rom)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid ROM"))?;
+        let cartridge =
+            Self::new(rom).ok_or_else(|| Error::new(ErrorKind::InvalidData, "Invalid ROM"))?;
 
         Ok(cartridge)
     }
@@ -143,6 +143,33 @@ impl Cartridge {
 
     pub fn header_checksum_match(&self) -> bool {
         self.header().checksum_valid()
+    }
+
+    pub(crate) fn battery_ram(&self) -> Option<&[u8]> {
+        // The mapper type alone does not distinguish battery-backed RAM from volatile RAM.
+        let has_battery = matches!(
+            self.rom[CARTRIDGE_TYPE_OFFSET],
+            0x03 | 0x06 | 0x13 | 0x1B | 0x1E
+        );
+        (has_battery && !self.ram.is_empty()).then_some(self.ram.as_slice())
+    }
+
+    pub(crate) fn load_battery_ram(&mut self, data: &[u8]) -> Result<()> {
+        let expected_bytes = self
+            .battery_ram()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Cartridge has no battery RAM"))?
+            .len();
+        if data.len() != expected_bytes {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "Battery RAM save has {} bytes, expected {expected_bytes}",
+                    data.len()
+                ),
+            ));
+        }
+        self.ram.copy_from_slice(data);
+        Ok(())
     }
 
     pub fn read(&self, address: u16) -> Option<u8> {
