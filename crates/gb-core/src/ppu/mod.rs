@@ -67,7 +67,7 @@ pub struct Ppu {
 
     fetcher_first_pass: bool,
     pixel_x: u8,
-    scx_discard: u8,
+    pixels_to_discard: u8,
 
     fetching_window: bool,
 
@@ -136,7 +136,7 @@ impl Ppu {
 
             fetcher_first_pass: true,
             pixel_x: 0,
-            scx_discard: 0,
+            pixels_to_discard: 0,
 
             fetching_window: false,
 
@@ -195,7 +195,7 @@ impl Ppu {
 
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
-        self.scx_discard = self.scx & 0x07;
+        self.pixels_to_discard = self.scx & 0x07;
 
         self.fetching_window = false;
         self.mode3_finished = false;
@@ -485,16 +485,29 @@ impl Ppu {
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
-        let fetched_color_id = self.bg_fifo.pop_front()?;
+        let insert_blank = self.lcdc & 0x21 == 0x01
+            && self.window_y_triggered
+            && !self.fetching_window
+            && self.pixels_to_discard == 0
+            && (7..=166).contains(&self.wx)
+            && self.pixel_x == self.wx - 7
+            && self.bg_fifo.len() == 8;
+        let fetched_color_id = if insert_blank {
+            // A disabled window can still insert color zero at its WX match
+            // when the background FIFO is about to emit the start of a tile.
+            0
+        } else {
+            self.bg_fifo.pop_front()?
+        };
         let color_id = if self.lcdc & 0x01 != 0 {
             fetched_color_id
         } else {
             0
         };
 
-        // Fine scrolling discards the first SCX % 8 pixels.
-        if self.scx_discard > 0 {
-            self.scx_discard -= 1;
+        // Fine scrolling and a window that starts off-screen discard FIFO pixels.
+        if self.pixels_to_discard > 0 {
+            self.pixels_to_discard -= 1;
             return None;
         }
 
@@ -538,7 +551,7 @@ impl Ppu {
         self.fetched_low = 0;
         self.fetched_high = 0;
 
-        self.scx_discard = 0;
+        self.pixels_to_discard = 7u8.saturating_sub(self.wx);
     }
 
     fn current_mode(&self) -> PpuMode {
@@ -1190,6 +1203,42 @@ mod tests {
         assert_eq!(ppu.framebuffer()[..40], [1; 40]);
         assert_eq!(ppu.framebuffer()[40..48], [3; 8]);
         assert_eq!(ppu.framebuffer()[48..160], [2; 112]);
+    }
+
+    #[test]
+    fn the_left_edge_clips_the_first_window_tile() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+        let oam = [0; 0xA0];
+        // The first four pixels of each window tile are white, the rest black.
+        vram[16..32].fill(0x0F);
+        vram[0x1C00..].fill(1);
+        ppu.write_register(0xFF47, 0xE4);
+        ppu.write_register(0xFF4B, 3);
+        ppu.write_register(0xFF40, 0xF1);
+        for _ in 0..452 {
+            ppu.tick(&vram, &oam);
+        }
+        assert_eq!(ppu.framebuffer()[..8], [3, 3, 3, 3, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_disabled_window_inserts_color_zero_at_a_tile_boundary() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+        let oam = [0; 0xA0];
+        for row in vram[..16].chunks_exact_mut(2) {
+            row[0] = 0xFF;
+        }
+        ppu.write_register(0xFF47, 0xE4);
+        ppu.write_register(0xFF4B, 15);
+        ppu.write_register(0xFF40, 0x91);
+        for _ in 0..452 {
+            ppu.tick(&vram, &oam);
+        }
+        assert_eq!(ppu.framebuffer()[..8], [1; 8]);
+        assert_eq!(ppu.framebuffer()[8], 0);
+        assert_eq!(ppu.framebuffer()[9..160], [1; 151]);
     }
 
     #[test]
