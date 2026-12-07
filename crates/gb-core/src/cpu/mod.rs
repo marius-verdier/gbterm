@@ -79,6 +79,22 @@ impl Cpu {
             self.tcycle(bus);
             return;
         }
+        if address == 0xFF40 {
+            let old = bus.read8(address);
+            if old & value & 0x80 != 0 {
+                self.tcycle(bus);
+                // The DMG's display samples a rising BG enable a T-cycle
+                // before the full LCDC write takes effect.
+                if (value & !old) & 1 != 0 {
+                    bus.cpu_write8(address, old | 1);
+                }
+                self.tcycle(bus);
+                bus.cpu_write8(address, value);
+                self.tcycle(bus);
+                self.tcycle(bus);
+                return;
+            }
+        }
         self.mcycle(bus);
         bus.cpu_write8(address, value);
     }
@@ -1703,6 +1719,33 @@ mod tests {
         cpu.registers.pc = 0x4000;
         assert_eq!(cpu.fetch_byte(&mut bus), 0x01);
         assert_eq!(cpu.registers.pc, 0x4001);
+    }
+
+    #[test]
+    fn lcdc_write_enables_background_before_end_of_cpu_cycle() {
+        let mut rom = make_test_rom();
+        rom[0x100] = 0x77; // LD [HL], A
+        let mut bus = Bus::new(Cartridge::new(rom).unwrap());
+        let mut cpu = Cpu::new_dmg();
+        cpu.registers.set_hl(0xFF40);
+        cpu.registers.a = 0x91;
+
+        for address in (0x8000..0x8010).step_by(2) {
+            bus.write8(address, 0xFF);
+        }
+        bus.write8(0xFF47, 0xE4);
+        bus.write8(0xFF40, 0x90);
+        for _ in 0..96 {
+            bus.tick();
+        }
+
+        assert_eq!(cpu.step(&mut bus), 8);
+        for _ in 0..16 {
+            bus.tick();
+        }
+
+        assert_eq!(bus.framebuffer()[..10], [0; 10]);
+        assert_eq!(bus.framebuffer()[10..16], [1; 6]);
     }
 
     #[test]
