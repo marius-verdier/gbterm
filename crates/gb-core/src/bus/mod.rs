@@ -4,7 +4,9 @@ mod constants;
 pub(crate) mod test_utils;
 
 use crate::{
+    apu::Apu,
     cartridge::Cartridge,
+    gameboy::DmgRevision,
     joypad::{Button, Joypad},
     ppu::Ppu,
     serial::Serial,
@@ -16,6 +18,7 @@ pub struct Bus {
     cartridge: Cartridge,
     joypad: Joypad,
     timer: Timer,
+    apu: Apu,
     serial: Serial,
     ppu: Ppu,
 
@@ -30,6 +33,8 @@ pub struct Bus {
     dma_source: u16,
     dma_index: u16,
     dma_ticks: u8,
+    dma_start_delay: u8,
+    dma_bus_value: u8,
 
     interrupt_enable: u8,
     interrupt_flag: u8,
@@ -73,6 +78,7 @@ impl Bus {
             cartridge,
             joypad: Joypad::new(),
             timer: Timer::new(),
+            apu: Apu::new(),
             serial: Serial::new(),
             ppu: Ppu::new(),
 
@@ -87,6 +93,8 @@ impl Bus {
             dma_source: 0u16,
             dma_index: 0u16,
             dma_ticks: 0u8,
+            dma_start_delay: 0,
+            dma_bus_value: 0xFF,
 
             interrupt_enable: 0u8,
             interrupt_flag: 0u8,
@@ -94,13 +102,25 @@ impl Bus {
         }
     }
 
+    pub(crate) fn after_boot(cartridge: Cartridge, revision: DmgRevision) -> Self {
+        let mut bus = Self::new(cartridge);
+        let (divider, serial_clock, ly, dot) = match revision {
+            DmgRevision::Dmg0 => (0x182C, 0x02C, 145, 200),
+            DmgRevision::DmgAbc => (0xABC8, 0x1CC, 153, 400),
+        };
+        bus.timer = Timer::from_divider(divider);
+        bus.serial = Serial::with_clock_phase(serial_clock);
+        bus.apu = Apu::after_boot();
+        bus.ppu = Ppu::after_boot(ly, dot);
+        bus.joypad.write(0);
+        bus.dma = 0xFF;
+        bus.interrupt_flag = 1;
+        bus
+    }
+
     fn start_dma(&mut self, value: u8) {
         self.dma = value;
-
-        self.dma_source = (value as u16) << 8;
-        self.dma_index = 0;
-        self.dma_ticks = 0;
-        self.dma_active = true;
+        self.dma_start_delay = 8;
     }
 
     pub fn dma_active(&self) -> bool {
@@ -108,27 +128,32 @@ impl Bus {
     }
 
     fn tick_dma(&mut self) {
-        if !self.dma_active {
-            return;
+        if self.dma_start_delay > 0 {
+            self.dma_start_delay -= 1;
+            if self.dma_start_delay == 0 {
+                // The DMA source address decoder maps E000–FFFF to C000–DFFF.
+                let page = if self.dma >= 0xE0 {
+                    self.dma - 0x20
+                } else {
+                    self.dma
+                };
+                self.dma_source = u16::from(page) << 8;
+                self.dma_index = 0;
+                self.dma_ticks = 0;
+                self.dma_active = true;
+            }
         }
-
-        self.dma_ticks += 1;
-
-        if self.dma_ticks < 4 {
-            return;
-        }
-
-        self.dma_ticks = 0;
-
-        let source_address = self.dma_source + self.dma_index;
-        let value = self.read8(source_address);
-
-        self.oam[self.dma_index as usize] = value;
-
-        self.dma_index += 1;
-
-        if self.dma_index == 0xA0 {
-            self.dma_active = false;
+        if self.dma_active {
+            if self.dma_ticks == 0 {
+                if self.dma_index == 0xA0 {
+                    self.dma_active = false;
+                    return;
+                }
+                self.dma_bus_value = self.read8(self.dma_source + self.dma_index);
+                self.oam[usize::from(self.dma_index)] = self.dma_bus_value;
+                self.dma_index += 1;
+            }
+            self.dma_ticks = (self.dma_ticks + 1) & 3;
         }
     }
 
@@ -163,14 +188,15 @@ impl Bus {
             }
             0xFEA0..=0xFEFF => 0xFF, // Unused memory space
             INTERRUPT_ENABLE_ADDRESS => self.interrupt_enable,
-            INTERRUPT_FLAG_ADDRESS => self.interrupt_flag,
+            INTERRUPT_FLAG_ADDRESS => self.interrupt_flag | 0xE0,
             JOYPAD_ADDRESS => self.joypad.read(),
             DIV_ADDRESS => self.timer.read_div(),
             TIMA_ADDRESS => self.timer.read_tima(),
             TMA_ADDRESS => self.timer.read_tma(),
-            TAC_ADDRESS => self.timer.read_tac(),
+            TAC_ADDRESS => self.timer.read_tac() | 0xF8,
             SERIAL_DATA_ADDRESS => self.serial.read_data(),
             SERIAL_CONTROL_ADDRESS => self.serial.read_control(),
+            0xFF10..=0xFF26 | 0xFF30..=0xFF3F => self.apu.read(address),
             PPU_START_ADDRESS..=PPU_GAP_START_ADDRESS => self.ppu.read_register(address),
             DMA_ADDRESS => self.dma,
             PPU_GAP_END_ADDRESS..=PPU_END_ADDRESS => self.ppu.read_register(address),
@@ -209,7 +235,7 @@ impl Bus {
             }
             0xFEA0..=0xFEFF => {} // Unused memory space
             INTERRUPT_ENABLE_ADDRESS => self.interrupt_enable = value,
-            INTERRUPT_FLAG_ADDRESS => self.interrupt_flag = value,
+            INTERRUPT_FLAG_ADDRESS => self.interrupt_flag = value & 0x1F,
             JOYPAD_ADDRESS => self.joypad.write(value),
             DIV_ADDRESS => {
                 if self.timer.write_div() {
@@ -225,10 +251,9 @@ impl Bus {
             }
             SERIAL_DATA_ADDRESS => self.serial.write_data(value),
             SERIAL_CONTROL_ADDRESS => {
-                if self.serial.write_control(value) {
-                    self.request_interrupt(Interrupt::Serial);
-                }
+                self.serial.write_control(value);
             }
+            0xFF10..=0xFF26 | 0xFF30..=0xFF3F => self.apu.write(address, value),
 
             PPU_START_ADDRESS..=PPU_GAP_START_ADDRESS => {
                 let request_stat = self.ppu.write_register(address, value);
@@ -262,6 +287,9 @@ impl Bus {
     pub fn tick(&mut self) {
         if self.timer.tick() {
             self.request_interrupt(Interrupt::Timer);
+        }
+        if self.serial.tick() {
+            self.request_interrupt(Interrupt::Serial);
         }
 
         self.tick_dma();
@@ -329,16 +357,29 @@ impl Bus {
         self.serial.output()
     }
 
+    pub(crate) fn write_precedes_divider_tick(address: u16) -> bool {
+        address == TAC_ADDRESS
+    }
+
+    fn dma_conflicts_with(&self, address: u16) -> bool {
+        self.dma_active
+            && address < OAM_START
+            && (VRAM_START..=VRAM_END).contains(&self.dma_source)
+                == (VRAM_START..=VRAM_END).contains(&address)
+    }
+
     pub fn cpu_read8(&self, address: u16) -> u8 {
-        if self.dma_active && !(0xFF80..=0xFFFE).contains(&address) {
-            return 0xFF;
+        if self.dma_conflicts_with(address) {
+            return self.dma_bus_value;
         }
 
         if (0x8000..=0x9FFF).contains(&address) && !self.ppu.cpu_can_access_vram() {
             return 0xFF;
         }
 
-        if (0xFE00..=0xFE9F).contains(&address) && !self.ppu.cpu_can_access_oam() {
+        if (OAM_START..=OAM_END).contains(&address)
+            && (self.dma_active || !self.ppu.cpu_can_access_oam())
+        {
             return 0xFF;
         }
 
@@ -346,15 +387,17 @@ impl Bus {
     }
 
     pub fn cpu_write8(&mut self, address: u16, value: u8) {
-        if self.dma_active && !(0xFF80..=0xFFFE).contains(&address) {
+        if self.dma_conflicts_with(address) {
             return;
         }
 
-        if (0x8000..=0x9FFF).contains(&address) && !self.ppu.cpu_can_access_vram() {
+        if (0x8000..=0x9FFF).contains(&address) && !self.ppu.cpu_can_write_vram() {
             return;
         }
 
-        if (0xFE00..=0xFE9F).contains(&address) && !self.ppu.cpu_can_access_oam() {
+        if (OAM_START..=OAM_END).contains(&address)
+            && (self.dma_active || !self.ppu.cpu_can_write_oam())
+        {
             return;
         }
 
@@ -554,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn dma_completes_after_640_t_cycles() {
+    fn dma_completes_640_t_cycles_after_it_starts() {
         let mut bus = make_test_bus();
 
         for offset in 0..0xA0u16 {
@@ -562,6 +605,11 @@ mod tests {
         }
 
         bus.write8(0xFF46, 0xC0);
+        assert!(!bus.dma_active());
+        for _ in 0..8 {
+            bus.tick();
+        }
+        assert!(bus.dma_active());
 
         for _ in 0..639 {
             bus.tick();
@@ -579,16 +627,20 @@ mod tests {
     }
 
     #[test]
-    fn cpu_cannot_read_wram_during_dma() {
+    fn cpu_reads_the_dma_bus_value_on_a_wram_conflict() {
         let mut bus = make_test_bus();
 
         bus.write8(0xC000, 0x42);
+        bus.write8(0xC100, 0x23);
 
-        assert_eq!(bus.cpu_read8(0xC000), 0x42);
+        assert_eq!(bus.cpu_read8(0xC100), 0x23);
 
         bus.write8(0xFF46, 0xC0);
+        for _ in 0..8 {
+            bus.tick();
+        }
 
-        assert_eq!(bus.cpu_read8(0xC000), 0xFF);
+        assert_eq!(bus.cpu_read8(0xC100), 0x42);
     }
 
     #[test]
@@ -598,6 +650,9 @@ mod tests {
         bus.write8(0xC100, 0x11);
 
         bus.write8(0xFF46, 0xC0);
+        for _ in 0..8 {
+            bus.tick();
+        }
 
         bus.cpu_write8(0xC100, 0x99);
 
@@ -610,6 +665,9 @@ mod tests {
         let mut bus = make_test_bus();
 
         bus.write8(0xFF46, 0xC0);
+        for _ in 0..8 {
+            bus.tick();
+        }
 
         bus.cpu_write8(0xFF80, 0x42);
 
