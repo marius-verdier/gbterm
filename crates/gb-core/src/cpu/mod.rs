@@ -33,14 +33,15 @@ impl Cpu {
     }
 
     pub fn new_dmg() -> Self {
-        Self::after_boot(DmgRevision::DmgAbc)
+        Self::after_boot(DmgRevision::DmgAbc, false)
     }
 
-    pub(crate) fn after_boot(revision: DmgRevision) -> Self {
+    pub(crate) fn after_boot(revision: DmgRevision, zero_checksum: bool) -> Self {
         let mut cpu = Self::new();
         let registers = &mut cpu.registers;
         let (af, bc, de, hl) = match revision {
             DmgRevision::Dmg0 => (0x0100, 0xFF13, 0x00C1, 0x8403),
+            DmgRevision::DmgAbc if zero_checksum => (0x0180, 0x0013, 0x00D8, 0x014D),
             DmgRevision::DmgAbc => (0x01B0, 0x0013, 0x00D8, 0x014D),
         };
         registers.set_af(af);
@@ -69,7 +70,7 @@ impl Cpu {
     }
 
     fn write8_timed(&mut self, bus: &mut Bus, address: u16, value: u8) {
-        if address == 0xFF07 {
+        if Bus::write_precedes_divider_tick(address) {
             // TAC's gate sees the write before the final divider tick of the bus cycle.
             for _ in 0..3 {
                 self.tcycle(bus);

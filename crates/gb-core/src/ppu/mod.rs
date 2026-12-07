@@ -223,7 +223,16 @@ impl Ppu {
     fn update_ly_coincidence(&mut self) {
         if self.lcd_enabled() {
             let line_transition = self.dot == 0 && (1..144).contains(&self.ly);
-            self.ly_coincidence = !line_transition && self.ly == self.lyc;
+            self.ly_coincidence = !line_transition && self.read_ly() == self.lyc;
+        }
+    }
+
+    fn read_ly(&self) -> u8 {
+        // LY becomes zero early on the last line of VBlank.
+        if self.ly == 153 && self.dot >= 4 {
+            0
+        } else {
+            self.ly
         }
     }
 
@@ -616,7 +625,7 @@ impl Ppu {
             }
             0xFF42 => self.scy,
             0xFF43 => self.scx,
-            0xFF44 => self.ly,
+            0xFF44 => self.read_ly(),
             0xFF45 => self.lyc,
 
             0xFF47 => self.bgp,
@@ -926,7 +935,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ly_wraps_after_154_scanlines() {
+    fn ly_wraps_during_the_final_vblank_line() {
         let mut ppu = Ppu::new();
 
         let vram = [0u8; 0x2000];
@@ -934,17 +943,18 @@ mod tests {
         // Enable LCD.
         ppu.write_register(0xFF40, 0x80);
 
-        for _ in 0..(456 * 153) {
+        for _ in 0..(452 + 456 * 152) {
             ppu.tick(&vram, &oam);
         }
 
         assert_eq!(ppu.read_register(0xFF44), 153);
 
-        for _ in 0..456 {
+        for _ in 0..4 {
             ppu.tick(&vram, &oam);
         }
 
         assert_eq!(ppu.read_register(0xFF44), 0);
+        assert_eq!(ppu.read_register(0xFF41) & 3, PpuMode::VBlank as u8);
     }
 
     #[test]

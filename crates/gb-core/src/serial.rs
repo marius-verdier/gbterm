@@ -35,15 +35,18 @@ impl Serial {
         self.control | 0x7E
     }
 
-    pub fn write_control(&mut self, value: u8) {
+    /// Writes SC and reports immediate completion. Transfers complete through `tick`.
+    pub fn write_control(&mut self, value: u8) -> bool {
         if (self.control ^ value) & 0x80 != 0 {
             self.bits_sent = 0;
             self.outgoing = 0;
         }
         self.control = value & 0x81;
+        false
     }
 
-    pub(crate) fn tick(&mut self) -> bool {
+    /// Advances one T-cycle and reports whether a transfer completed.
+    pub fn tick(&mut self) -> bool {
         // The DMG internal serial clock runs independently of writes to DIV or SC.
         self.clock_phase = (self.clock_phase + 1) & 0x1FF;
         if self.clock_phase != 0 || self.control != 0x81 {

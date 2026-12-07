@@ -14,26 +14,30 @@ fn run_case(fixtures: &Path, name: &str, revision: DmgRevision) -> Result<(), St
     let cartridge =
         Cartridge::from_rom_file(fixtures.join(name)).map_err(|error| format!("ROM: {error}"))?;
     let mut game_boy = GameBoy::with_dmg_revision(cartridge, revision);
-    let mut completed_frame = false;
+    let sprite_priority = name == SPRITE_PRIORITY;
+    let mut completed_frame = None;
     let mut elapsed = 0;
 
     while elapsed < MAX_CYCLES {
         let pc = game_boy.get_cpu().get_registers().pc;
         let (cycles, opcode) = game_boy.step_with_opcode();
         elapsed += u32::from(cycles);
-        completed_frame |= game_boy.take_frame_ready();
+        if sprite_priority && game_boy.take_frame_ready() {
+            completed_frame = Some(*game_boy.framebuffer());
+        }
         let registers = game_boy.get_cpu().get_registers();
 
         if opcode != Some(0x40) {
             continue;
         }
-        if name == SPRITE_PRIORITY && game_boy.get_bus().read8(registers.pc) == 0x18 {
-            if !completed_frame {
-                return Err("breakpoint before a complete frame".into());
+        if sprite_priority {
+            let bus = game_boy.get_bus();
+            if bus.read8(registers.pc) != 0x18 || bus.read8(registers.pc.wrapping_add(1)) != 0xFE {
+                continue;
             }
+            let actual = completed_frame.ok_or("breakpoint before a complete frame")?;
             let expected = fs::read(fixtures.join("sprite_priority.shades"))
                 .map_err(|error| format!("reference frame: {error}"))?;
-            let actual = game_boy.framebuffer();
             if expected.len() != actual.len() {
                 return Err(format!("reference frame has {} pixels", expected.len()));
             }

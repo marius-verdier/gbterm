@@ -86,9 +86,11 @@ impl Cartridge {
     pub fn new(rom: Vec<u8>) -> Option<Self> {
         let header = CartridgeHeader::parse(&rom)?;
 
+        let logo = &rom[0x104..0x134];
         let mbc1_multicart = matches!(header.cartridge_type, CartridgeType::Mbc1)
             && header.rom_size == 0x100000
-            && rom.get(0x40104..0x40134) == rom.get(0x104..0x134)
+            && logo.iter().any(|&byte| byte != 0)
+            && rom.get(0x40104..0x40134) == Some(logo)
             && header.checksum_valid();
         let ram = vec![
             0;
@@ -126,8 +128,13 @@ impl Cartridge {
         &self.header
     }
 
+    /// Returns the low byte of the active switchable ROM bank.
     pub fn active_bank(&self) -> u8 {
-        self.active_bank
+        self.active_rom_bank() as u8
+    }
+
+    pub fn active_rom_bank(&self) -> usize {
+        self.rom_bank(true)
     }
 
     pub fn rom_len(&self) -> usize {
@@ -140,8 +147,14 @@ impl Cartridge {
 
     pub fn read(&self, address: u16) -> Option<u8> {
         match address {
-            ROM_BANK_0_START..=ROM_SWITCHABLE_BANK_END => {
-                let bank = self.rom_bank(address >= ROM_SWITCHABLE_BANK_START);
+            ROM_BANK_0_START..ROM_SWITCHABLE_BANK_START => {
+                let bank = self.rom_bank(false);
+                self.rom
+                    .get(bank * ROM_BANK_SIZE + usize::from(address))
+                    .copied()
+            }
+            ROM_SWITCHABLE_BANK_START..=ROM_SWITCHABLE_BANK_END => {
+                let bank = self.active_rom_bank();
                 let offset = usize::from(address) & (ROM_BANK_SIZE - 1);
                 self.rom.get(bank * ROM_BANK_SIZE + offset).copied()
             }

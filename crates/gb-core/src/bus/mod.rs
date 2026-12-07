@@ -106,7 +106,7 @@ impl Bus {
         let mut bus = Self::new(cartridge);
         let (divider, serial_clock, ly, dot) = match revision {
             DmgRevision::Dmg0 => (0x182C, 0x02C, 145, 200),
-            DmgRevision::DmgAbc => (0xABC8, 0x1CC, 0, 0),
+            DmgRevision::DmgAbc => (0xABC8, 0x1CC, 153, 400),
         };
         bus.timer = Timer::from_divider(divider);
         bus.serial = Serial::with_clock_phase(serial_clock);
@@ -250,7 +250,9 @@ impl Bus {
                 }
             }
             SERIAL_DATA_ADDRESS => self.serial.write_data(value),
-            SERIAL_CONTROL_ADDRESS => self.serial.write_control(value),
+            SERIAL_CONTROL_ADDRESS => {
+                self.serial.write_control(value);
+            }
             0xFF10..=0xFF26 | 0xFF30..=0xFF3F => self.apu.write(address, value),
 
             PPU_START_ADDRESS..=PPU_GAP_START_ADDRESS => {
@@ -353,6 +355,10 @@ impl Bus {
 
     pub fn serial_output(&self) -> &str {
         self.serial.output()
+    }
+
+    pub(crate) fn write_precedes_divider_tick(address: u16) -> bool {
+        address == TAC_ADDRESS
     }
 
     fn dma_conflicts_with(&self, address: u16) -> bool {
