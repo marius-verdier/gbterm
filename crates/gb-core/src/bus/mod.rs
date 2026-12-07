@@ -236,7 +236,7 @@ impl Bus {
             0xFEA0..=0xFEFF => {} // Unused memory space
             INTERRUPT_ENABLE_ADDRESS => self.interrupt_enable = value,
             INTERRUPT_FLAG_ADDRESS => self.interrupt_flag = value & 0x1F,
-            JOYPAD_ADDRESS => self.joypad.write(value),
+            JOYPAD_ADDRESS => self.update_joypad(|joypad| joypad.write(value)),
             DIV_ADDRESS => {
                 if self.timer.write_div() {
                     self.request_interrupt(Interrupt::Timer);
@@ -277,11 +277,28 @@ impl Bus {
     }
 
     pub fn press_button(&mut self, button: Button) {
-        self.joypad.press(button);
+        self.update_joypad(|joypad| joypad.press(button));
     }
 
     pub fn release_button(&mut self, button: Button) {
         self.joypad.release(button);
+    }
+
+    fn update_joypad(&mut self, update: impl FnOnce(&mut Joypad)) {
+        let before = self.joypad.read();
+        update(&mut self.joypad);
+        let falling_lines = before & !self.joypad.read() & 0x0F;
+        if falling_lines != 0 {
+            self.request_interrupt(Interrupt::Joypad);
+        }
+    }
+
+    pub(crate) fn battery_ram(&self) -> Option<&[u8]> {
+        self.cartridge.battery_ram()
+    }
+
+    pub(crate) fn load_battery_ram(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.cartridge.load_battery_ram(data)
     }
 
     pub fn tick(&mut self) {
