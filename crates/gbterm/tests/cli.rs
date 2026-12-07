@@ -1,0 +1,66 @@
+use std::{fs, process::Command};
+
+#[test]
+fn headless_rom_still_exports_four_pgm_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let rom_path = dir.path().join("headless.gb");
+    let mut rom = vec![0; 0x8000];
+    rom[0x100..0x103].copy_from_slice(&[0xC3, 0x50, 0x01]); // JP 0150
+    rom[0x150..0x153].copy_from_slice(&[0xC3, 0x50, 0x01]);
+    rom[0x147] = 0x03; // MBC1 + RAM + battery
+    rom[0x149] = 0x02; // 8 KiB RAM
+    fs::write(&rom_path, rom).unwrap();
+    let save_path = dir.path().join("headless.sav");
+    let save = b"wrong-size save";
+    fs::write(&save_path, save).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gbterm"))
+        .current_dir(dir.path())
+        .args(["--headless", "headless.gb"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let frames = dir.path().join("output/frames");
+    let mut names: Vec<_> = fs::read_dir(&frames)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "frame_0030.pgm",
+            "frame_0060.pgm",
+            "frame_0090.pgm",
+            "frame_0120.pgm",
+        ]
+    );
+    let image = fs::read(frames.join("frame_0120.pgm")).unwrap();
+    let pixels = image.strip_prefix(b"P5\n160 144\n255\n").unwrap();
+    assert_eq!(pixels, vec![255; 160 * 144]);
+    assert_eq!(fs::read(save_path).unwrap(), save);
+}
+
+#[test]
+fn play_requires_a_terminal_and_explains_how_to_run_headless() {
+    let dir = tempfile::tempdir().unwrap();
+    let rom_path = dir.path().join("game.gb");
+    fs::write(&rom_path, vec![0; 0x8000]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gbterm"))
+        .current_dir(dir.path())
+        .arg(rom_path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("terminal"), "{error}");
+    assert!(error.contains("--headless"), "{error}");
+    assert!(output.stdout.is_empty());
+    assert!(!dir.path().join("output").exists());
+}

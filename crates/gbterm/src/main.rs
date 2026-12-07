@@ -1,10 +1,16 @@
 use std::env;
-use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use gb_core::cartridge::Cartridge;
 use gb_core::gameboy::GameBoy;
+
+#[cfg(unix)]
+mod battery_save;
+#[cfg(unix)]
+mod terminal;
 
 const SCREEN_WIDTH: usize = 160;
 const SCREEN_HEIGHT: usize = 144;
@@ -36,19 +42,67 @@ fn save_framebuffer(
     fs::write(path, data)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let rom_path = env::args()
-        .nth(1)
-        .unwrap_or_else(|| "./rom/pokemon_red.gb".to_string());
+const USAGE: &str = "Usage: gbterm [--headless] <rom.gb>\n\
+    Play a Game Boy ROM in a terminal with Kitty keyboard enhancement.\n\
+    --headless exports four PGM frames to output/frames.\n";
 
-    println!("Loading ROM: {rom_path}");
+enum Command {
+    Help,
+    Play(PathBuf),
+    Headless(PathBuf),
+}
 
-    let rom = fs::read(&rom_path)?;
-    let cartridge = Cartridge::new(rom).unwrap();
+impl Command {
+    fn parse() -> io::Result<Self> {
+        let mut args = env::args_os().skip(1);
+        let first = args.next();
+        let mut headless = false;
+        let rom = match first.as_deref().and_then(|arg| arg.to_str()) {
+            Some("-h" | "--help") if args.len() == 0 => return Ok(Self::Help),
+            Some("--headless") => {
+                headless = true;
+                match args.next() {
+                    Some(arg) if arg == "--" => args.next(),
+                    Some(arg) if !arg.as_encoded_bytes().starts_with(b"-") => Some(arg),
+                    _ => None,
+                }
+            }
+            Some("--") => args.next(),
+            _ => first.filter(|arg| !arg.as_encoded_bytes().starts_with(b"-")),
+        };
 
-    println!("ROM Title: {}", cartridge.header().title);
+        match rom.filter(|_| args.len() == 0).map(PathBuf::from) {
+            Some(path) if headless => Ok(Self::Headless(path)),
+            Some(path) => Ok(Self::Play(path)),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                USAGE.trim_end(),
+            )),
+        }
+    }
+}
 
-    let mut gb = GameBoy::new(cartridge);
+fn load_game(path: &Path) -> io::Result<(GameBoy, String)> {
+    let rom = fs::read(path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("could not read ROM {}: {error}", path.display()),
+        )
+    })?;
+    let cartridge = Cartridge::new(rom).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid or unsupported Game Boy ROM {}", path.display()),
+        )
+    })?;
+    let title = cartridge.header().title.clone();
+    Ok((GameBoy::new(cartridge), title))
+}
+
+fn run_headless(rom_path: &Path) -> io::Result<()> {
+    println!("Loading ROM: {}", rom_path.display());
+    let (mut gb, title) = load_game(rom_path)?;
+    println!("ROM Title: {title}");
 
     // Keep generated files outside the project root.
     let output_dir = Path::new("output/frames");
@@ -67,7 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         frame_number += 1;
 
-        if frame_number % SAVE_EVERY == 0 {
+        if frame_number.is_multiple_of(SAVE_EVERY) {
             let filename = format!("frame_{frame_number:04}.pgm");
             let path = output_dir.join(filename);
 
@@ -82,4 +136,42 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("Done: {frame_number} frames, {step_count} CPU steps");
 
     Ok(())
+}
+
+#[cfg(unix)]
+fn run_interactive(rom_path: &Path) -> io::Result<()> {
+    let (mut game, _) = load_game(rom_path)?;
+    let save_path = battery_save::path_for(rom_path);
+    battery_save::load(&mut game, &save_path)?;
+    terminal::play(&mut game)?;
+    battery_save::write(&game, &save_path)
+}
+
+#[cfg(not(unix))]
+fn run_interactive(_: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "play requires a supported Unix terminal. Use --headless to export PGM frames.",
+    ))
+}
+
+fn run() -> io::Result<()> {
+    match Command::parse()? {
+        Command::Help => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Command::Play(path) => run_interactive(&path),
+        Command::Headless(path) => run_headless(&path),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("gbterm: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
