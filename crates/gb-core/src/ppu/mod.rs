@@ -412,6 +412,18 @@ impl Ppu {
             return;
         }
 
+        if self.fetching_window
+            && self.lcdc & 0x20 == 0
+            && self.fetcher_step == FetcherStep::Tile
+            && self.fetcher_ticks == 0
+        {
+            // The fetcher samples WIN_EN at the start of a tile. Pixels already
+            // in the FIFO still reach the LCD before the first background tile.
+            self.fetching_window = false;
+            self.window_line = self.window_line.wrapping_add(1);
+            self.fetcher_x = (usize::from(self.pixel_x) + self.bg_fifo.len()) as u8 / 8;
+        }
+
         self.fetcher_ticks += 1;
 
         if self.fetcher_ticks < 2 {
@@ -511,7 +523,7 @@ impl Ppu {
         }
 
         let window_left = self.wx as i16 - 7;
-        self.pixel_x as i16 >= window_left.max(0)
+        self.pixel_x as i16 == window_left.max(0)
     }
 
     fn start_window_fetch(&mut self) {
@@ -1138,6 +1150,41 @@ mod tests {
 
         // From x=40: Window.
         assert_eq!(output[40].1, 3);
+    }
+
+    #[test]
+    fn clearing_window_enable_finishes_queued_window_pixels() {
+        let mut ppu = Ppu::new();
+        let mut vram = [0u8; 0x2000];
+        let oam = [0; 0xA0];
+
+        // Background tile 0 is shade 1. Window tile 1 is shade 3.
+        for row in vram[..16].chunks_exact_mut(2) {
+            row[0] = 0xFF;
+        }
+        vram[16..32].fill(0xFF);
+        vram[0x1C00..].fill(1);
+        ppu.write_register(0xFF47, 0xE4);
+        ppu.write_register(0xFF4B, 47);
+        ppu.write_register(0xFF40, 0xF1);
+
+        let mut disabled = false;
+        let mut reenabled = false;
+        for _ in 0..452 {
+            ppu.tick(&vram, &oam);
+            if !disabled && ppu.framebuffer()[40] == 3 {
+                ppu.write_register(0xFF40, 0xD1);
+                disabled = true;
+            }
+            if disabled && !reenabled && ppu.framebuffer()[48] == 1 {
+                ppu.write_register(0xFF40, 0xF1);
+                reenabled = true;
+            }
+        }
+
+        assert_eq!(ppu.framebuffer()[..40], [1; 40]);
+        assert_eq!(ppu.framebuffer()[40..48], [3; 8]);
+        assert_eq!(ppu.framebuffer()[48..160], [1; 112]);
     }
 
     #[test]
