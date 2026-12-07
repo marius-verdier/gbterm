@@ -37,3 +37,11 @@ The [ROM matrix](../scripts/mooneye-dmg.tsv) covers the applicable acceptance an
 | DMG-A/B/C | 26/95 | 95/95 |
 
 Both baseline runs used the core's then-current shared startup state. The [baseline log](mooneye-baseline.txt) records all 188 case results. The sprite-priority framebuffer matched the upstream reference on both profiles before and after the fixes.
+
+## Mealybug Tearoom
+
+The full command also compares the two upstream [DMG-CPU B references](https://github.com/mattcurrie/mealybug-tearoom-tests/tree/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/expected/DMG-CPU%20B)
+on the DMG-A/B/C profile at the ROM's `LD B,B` breakpoint, within the same
+cycle budget. The [initial results](mealybug-baseline.txt) fix the starting
+point for the PPU work. Promote a passing case to `required` in the
+[manifest](../scripts/mealybug-dmg.tsv) so any future mismatch fails CI.

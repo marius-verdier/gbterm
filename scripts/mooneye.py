@@ -34,12 +34,22 @@ def download(name, url, sha256, *, cache=CACHE):
     return path
 
 
+def paeth(left, above, upper_left):
+    estimate = left + above - upper_left
+    return min((left, above, upper_left), key=lambda value: abs(estimate - value))
+
+
 def reference_frame(png):
-    # The pinned image is an unfiltered 160×144 2-bit grayscale PNG.
-    if png[:8] != b"\x89PNG\r\n\x1a\n" or png[16:29] != struct.pack(
-        ">IIBBBBB", 160, 144, 2, 0, 0, 0, 0
+    if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
+        raise ValueError("expected a PNG reference")
+    width, height, depth, color, compression, filtering, interlaced = struct.unpack(
+        ">IIBBBBB", png[16:29]
+    )
+    if (width, height) != (160, 144) or depth not in (2, 8) or any(
+        (color, compression, filtering, interlaced)
     ):
-        raise ValueError("unexpected reference PNG format")
+        raise ValueError("expected a non-interlaced 160×144 grayscale PNG reference")
+
     offset = 8
     compressed = bytearray()
     while offset < len(png):
@@ -48,14 +58,40 @@ def reference_frame(png):
             compressed.extend(png[offset + 8 : offset + 8 + length])
         offset += length + 12
     rows = zlib.decompress(compressed)
-    if len(rows) != 144 * 41 or any(rows[::41]):
-        raise ValueError("unexpected reference PNG scanlines")
-    return bytes(
-        3 - ((value >> shift) & 3)
-        for row in range(144)
-        for value in rows[row * 41 + 1 : (row + 1) * 41]
-        for shift in (6, 4, 2, 0)
-    )
+    stride = width * depth // 8
+    if len(rows) != height * (stride + 1):
+        raise ValueError("unexpected reference PNG scanline length")
+
+    previous = bytes(stride)
+    pixels = bytearray()
+    for start in range(0, len(rows), stride + 1):
+        filter_type = rows[start]
+        row = bytearray(rows[start + 1 : start + 1 + stride])
+        for x in range(stride):
+            left = row[x - 1] if x else 0
+            above = previous[x]
+            upper_left = previous[x - 1] if x else 0
+            if filter_type == 0:
+                predictor = 0
+            elif filter_type == 1:
+                predictor = left
+            elif filter_type == 2:
+                predictor = above
+            elif filter_type == 3:
+                predictor = (left + above) // 2
+            elif filter_type == 4:
+                predictor = paeth(left, above, upper_left)
+            else:
+                raise ValueError(f"invalid reference PNG filter {filter_type}")
+            row[x] = (row[x] + predictor) & 0xFF
+        if depth == 2:
+            pixels.extend(3 - ((value >> shift) & 3) for value in row for shift in (6, 4, 2, 0))
+        else:
+            if any(value % 85 for value in row):
+                raise ValueError("reference PNG contains a non-DMG shade")
+            pixels.extend(3 - value // 85 for value in row)
+        previous = row
+    return bytes(pixels)
 
 
 def main():

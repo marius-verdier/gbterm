@@ -1,0 +1,6 @@
+Mealybug Tearoom revision 70e88fb90b59d19dfbb9c3ac36c64105202bb1f4
+DMG-CPU B reference images, gbterm DMG-A/B/C post-boot state
+Core baseline c6a7dac
+
+FAIL m3_lcdc_bg_en_change.gb (2914 different pixels)
+FAIL m3_lcdc_win_en_change_multiple_wx.gb (6044 different pixels)

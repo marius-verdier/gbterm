@@ -3,9 +3,14 @@ use std::{env, fs, num::NonZeroU32, path::Path, process::ExitCode};
 
 const MAX_CYCLES: u32 = 8 * 4_194_304;
 
-fn compare(rom: &Path, reference: &Path, frame: NonZeroU32) -> Result<(), String> {
+enum Capture {
+    Frame(NonZeroU32),
+    Breakpoint,
+}
+
+fn load(rom: &Path, reference: &Path) -> Result<(GameBoy, Vec<u8>), String> {
     let cart = Cartridge::from_rom_file(rom).map_err(|error| format!("ROM: {error}"))?;
-    let mut game_boy = GameBoy::new(cart);
+    let game_boy = GameBoy::new(cart);
     let expected = fs::read(reference)
         .map_err(|error| format!("reference {}: {error}", reference.display()))?;
     if expected.len() != game_boy.framebuffer().len() || expected.iter().any(|&shade| shade > 3) {
@@ -15,22 +20,31 @@ fn compare(rom: &Path, reference: &Path, frame: NonZeroU32) -> Result<(), String
         ));
     }
 
+    Ok((game_boy, expected))
+}
+
+fn compare(mut game_boy: GameBoy, expected: &[u8], capture: Capture) -> Result<(), String> {
     let mut elapsed = 0;
     let mut completed = 0;
     while elapsed < MAX_CYCLES {
-        elapsed += u32::from(game_boy.step());
+        let (cycles, opcode) = game_boy.step_with_opcode();
+        elapsed += u32::from(cycles);
         if game_boy.take_frame_ready() {
             completed += 1;
         }
-        if completed == frame.get() {
+        let ready = match capture {
+            Capture::Frame(frame) => completed == frame.get(),
+            Capture::Breakpoint => opcode == Some(0x40),
+        };
+        if ready {
             let mismatches = game_boy
                 .framebuffer()
                 .iter()
                 .zip(expected)
-                .filter(|(actual, expected)| **actual != *expected)
+                .filter(|(actual, expected)| **actual != **expected)
                 .count();
             if mismatches != 0 {
-                return Err(format!("frame {frame} differs at {mismatches} pixels"));
+                return Err(format!("framebuffer differs at {mismatches} pixels"));
             }
             return Ok(());
         }
@@ -38,24 +52,42 @@ fn compare(rom: &Path, reference: &Path, frame: NonZeroU32) -> Result<(), String
 
     let pc = game_boy.get_cpu().get_registers().pc;
     Err(format!(
-        "timeout after {elapsed} T-cycles at PC {pc:#06x} ({completed}/{frame} complete frames)"
+        "timeout after {elapsed} T-cycles at PC {pc:#06x} ({completed} complete frames)"
     ))
 }
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
-    let [rom, reference, frame] = arguments.as_slice() else {
-        eprintln!("Usage: framebuffer ROM REFERENCE.shades FRAME");
-        return ExitCode::FAILURE;
+    let [rom, reference, capture] = arguments.as_slice() else {
+        eprintln!("Usage: framebuffer ROM REFERENCE.shades FRAME|breakpoint");
+        return ExitCode::from(2);
     };
-    let Some(frame) = frame.to_str().and_then(|n| n.parse::<NonZeroU32>().ok()) else {
-        eprintln!("FRAME must be a positive integer");
-        return ExitCode::FAILURE;
+    let mode = match capture.to_str() {
+        Some("breakpoint") => Capture::Breakpoint,
+        Some(value) => match value.parse::<NonZeroU32>() {
+            Ok(frame) => Capture::Frame(frame),
+            Err(_) => {
+                eprintln!("FRAME must be a positive integer or 'breakpoint'");
+                return ExitCode::from(2);
+            }
+        },
+        None => return ExitCode::from(2),
     };
     let rom = Path::new(rom);
-    match compare(rom, Path::new(reference), frame) {
+    let (game_boy, expected) = match load(rom, Path::new(reference)) {
+        Ok(fixtures) => fixtures,
+        Err(error) => {
+            eprintln!("ERROR dmg-abc {} ({error})", rom.display());
+            return ExitCode::from(2);
+        }
+    };
+    match compare(game_boy, &expected, mode) {
         Ok(()) => {
-            println!("PASS dmg-abc {} (frame {frame})", rom.display());
+            println!(
+                "PASS dmg-abc {} ({})",
+                rom.display(),
+                capture.to_string_lossy()
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
