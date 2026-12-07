@@ -23,7 +23,7 @@ fn load(rom: &Path, reference: &Path) -> Result<(GameBoy, Vec<u8>), String> {
     Ok((game_boy, expected))
 }
 
-fn compare(mut game_boy: GameBoy, expected: &[u8], capture: Capture) -> Result<(), String> {
+fn compare(mut game_boy: GameBoy, expected: &[u8], capture: Capture) -> Result<usize, String> {
     let mut elapsed = 0;
     let mut completed = 0;
     while elapsed < MAX_CYCLES {
@@ -37,16 +37,12 @@ fn compare(mut game_boy: GameBoy, expected: &[u8], capture: Capture) -> Result<(
             Capture::Breakpoint => opcode == Some(0x40),
         };
         if ready {
-            let mismatches = game_boy
+            return Ok(game_boy
                 .framebuffer()
                 .iter()
                 .zip(expected)
                 .filter(|(actual, expected)| **actual != **expected)
-                .count();
-            if mismatches != 0 {
-                return Err(format!("framebuffer differs at {mismatches} pixels"));
-            }
-            return Ok(());
+                .count());
         }
     }
 
@@ -82,7 +78,7 @@ fn main() -> ExitCode {
         }
     };
     match compare(game_boy, &expected, mode) {
-        Ok(()) => {
+        Ok(0) => {
             println!(
                 "PASS dmg-abc {} ({})",
                 rom.display(),
@@ -90,9 +86,16 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            eprintln!("FAIL dmg-abc {} ({error})", rom.display());
+        Ok(mismatches) => {
+            eprintln!(
+                "FAIL dmg-abc {} (framebuffer differs at {mismatches} pixels)",
+                rom.display()
+            );
             ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("TIMEOUT dmg-abc {} ({error})", rom.display());
+            ExitCode::from(2)
         }
     }
 }
