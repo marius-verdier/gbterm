@@ -421,7 +421,7 @@ impl Ppu {
             // in the FIFO still reach the LCD before the first background tile.
             self.fetching_window = false;
             self.window_line = self.window_line.wrapping_add(1);
-            self.fetcher_x = (usize::from(self.pixel_x) + self.bg_fifo.len()) as u8 / 8;
+            self.fetcher_x = ((usize::from(self.pixel_x) + self.bg_fifo.len()) / 8) as u8;
         }
 
         self.fetcher_ticks += 1;
@@ -1158,11 +1158,16 @@ mod tests {
         let mut vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
-        // Background tile 0 is shade 1. Window tile 1 is shade 3.
+        // The background changes from shade 1 to shade 2 at x=48.
+        // The window uses shade 3.
         for row in vram[..16].chunks_exact_mut(2) {
             row[0] = 0xFF;
         }
         vram[16..32].fill(0xFF);
+        for row in vram[32..48].chunks_exact_mut(2) {
+            row[1] = 0xFF;
+        }
+        vram[0x1806..0x1820].fill(2);
         vram[0x1C00..].fill(1);
         ppu.write_register(0xFF47, 0xE4);
         ppu.write_register(0xFF4B, 47);
@@ -1176,7 +1181,7 @@ mod tests {
                 ppu.write_register(0xFF40, 0xD1);
                 disabled = true;
             }
-            if disabled && !reenabled && ppu.framebuffer()[48] == 1 {
+            if disabled && !reenabled && ppu.framebuffer()[48] == 2 {
                 ppu.write_register(0xFF40, 0xF1);
                 reenabled = true;
             }
@@ -1184,7 +1189,7 @@ mod tests {
 
         assert_eq!(ppu.framebuffer()[..40], [1; 40]);
         assert_eq!(ppu.framebuffer()[40..48], [3; 8]);
-        assert_eq!(ppu.framebuffer()[48..160], [1; 112]);
+        assert_eq!(ppu.framebuffer()[48..160], [2; 112]);
     }
 
     #[test]
