@@ -16,7 +16,7 @@ use gb_core::gameboy::GameBoy;
 use gb_core::joypad::Button;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use crate::{SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance};
 
 const DMG_CLOCK_HZ: u128 = 4_194_304;
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
@@ -49,12 +49,15 @@ pub fn play(game: &mut GameBoy) -> io::Result<()> {
     let mut needs_redraw = true;
     let clock = Instant::now();
     let mut cycles = 0;
+    let mut discarded_cycles = 0;
 
     loop {
-        // Derive the emulated time from one clock. Limit the work between input polls
-        // when the terminal is slow or the process was suspended.
-        let elapsed_cycles = clock.elapsed().as_nanos() * DMG_CLOCK_HZ / NANOS_PER_SECOND;
+        // Stay anchored to one clock and discard backlog beyond one frame so a
+        // slow terminal or a suspended process does not cause fast-forward.
+        let elapsed_cycles =
+            clock.elapsed().as_nanos() * DMG_CLOCK_HZ / NANOS_PER_SECOND - discarded_cycles;
         let target_cycles = elapsed_cycles.min(cycles + FRAME_CYCLES);
+        discarded_cycles += elapsed_cycles - target_cycles;
         while cycles < target_cycles {
             cycles += u128::from(game.step());
             needs_redraw |= game.take_frame_ready();
@@ -65,7 +68,8 @@ pub fn play(game: &mut GameBoy) -> io::Result<()> {
             needs_redraw = false;
         }
 
-        let next_poll = (cycles + INPUT_POLL_CYCLES) * NANOS_PER_SECOND / DMG_CLOCK_HZ;
+        let next_poll =
+            (cycles + discarded_cycles + INPUT_POLL_CYCLES) * NANOS_PER_SECOND / DMG_CLOCK_HZ;
         let wait = next_poll.saturating_sub(clock.elapsed().as_nanos()) as u64;
         if !event::poll(Duration::from_nanos(wait))? {
             continue;
@@ -323,7 +327,7 @@ impl Display {
 }
 
 fn shade(level: u8) -> Color {
-    let luminance = 255 - level * 85;
+    let luminance = dmg_luminance(level);
     Color::Rgb {
         r: luminance,
         g: luminance,

@@ -18,6 +18,16 @@ const SCREEN_HEIGHT: usize = 144;
 const SAVE_EVERY: u64 = 30;
 const MAX_FRAMES: u64 = 120;
 
+fn dmg_luminance(shade: u8) -> u8 {
+    match shade {
+        0 => 255,
+        1 => 170,
+        2 => 85,
+        3 => 0,
+        _ => unreachable!("Invalid DMG shade: {shade}"),
+    }
+}
+
 fn save_framebuffer(
     path: &Path,
     framebuffer: &[u8; SCREEN_WIDTH * SCREEN_HEIGHT],
@@ -27,17 +37,7 @@ fn save_framebuffer(
     // PGM header.
     data.extend_from_slice(b"P5\n160 144\n255\n");
 
-    for &shade in framebuffer {
-        let luminance = match shade {
-            0 => 255,
-            1 => 170,
-            2 => 85,
-            3 => 0,
-            _ => unreachable!("Invalid DMG shade: {shade}"),
-        };
-
-        data.push(luminance);
-    }
+    data.extend(framebuffer.iter().copied().map(dmg_luminance));
 
     fs::write(path, data)
 }
@@ -83,17 +83,13 @@ impl Command {
 }
 
 fn load_game(path: &Path) -> io::Result<(GameBoy, String)> {
-    let rom = fs::read(path).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("could not read ROM {}: {error}", path.display()),
-        )
-    })?;
-    let cartridge = Cartridge::new(rom).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid or unsupported Game Boy ROM {}", path.display()),
-        )
+    let cartridge = Cartridge::from_rom_file(path).map_err(|error| {
+        let message = if error.kind() == io::ErrorKind::InvalidData {
+            format!("invalid or unsupported Game Boy ROM {}", path.display())
+        } else {
+            format!("could not read ROM {}: {error}", path.display())
+        };
+        io::Error::new(error.kind(), message)
     })?;
     let title = cartridge.header().title.clone();
     Ok((GameBoy::new(cartridge), title))
@@ -142,9 +138,9 @@ fn run_headless(rom_path: &Path) -> io::Result<()> {
 fn run_interactive(rom_path: &Path) -> io::Result<()> {
     let (mut game, _) = load_game(rom_path)?;
     let save_path = battery_save::path_for(rom_path);
-    battery_save::load(&mut game, &save_path)?;
+    battery_save::load(&mut game, rom_path, &save_path)?;
     terminal::play(&mut game)?;
-    battery_save::write(&game, &save_path)
+    battery_save::write(&game, rom_path, &save_path)
 }
 
 #[cfg(not(unix))]

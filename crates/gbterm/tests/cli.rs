@@ -64,3 +64,31 @@ fn play_requires_a_terminal_and_explains_how_to_run_headless() {
     assert!(output.stdout.is_empty());
     assert!(!dir.path().join("output").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn play_rejects_a_battery_save_that_aliases_the_rom() {
+    let dir = tempfile::tempdir().unwrap();
+    let rom_path = dir.path().join("game.gb");
+    let save_path = dir.path().join("game.sav");
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x03; // MBC1 + RAM + battery
+    rom[0x149] = 0x03; // 32 KiB RAM, the same size as this ROM
+    fs::write(&save_path, &rom).unwrap();
+    std::os::unix::fs::symlink(&save_path, &rom_path).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gbterm"))
+        .current_dir(dir.path())
+        .arg("game.gb")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("could not load battery save game.sav")
+            && error.contains("aliases ROM game.gb"),
+        "{error}"
+    );
+    assert_eq!(fs::read(save_path).unwrap(), rom);
+    assert_eq!(fs::read(rom_path).unwrap(), rom);
+}
