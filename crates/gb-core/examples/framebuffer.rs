@@ -23,7 +23,7 @@ fn load(rom: &Path, reference: &Path) -> Result<(GameBoy, Vec<u8>), String> {
     Ok((game_boy, expected))
 }
 
-fn compare(mut game_boy: GameBoy, expected: &[u8], capture: Capture) -> Result<usize, String> {
+fn compare(game_boy: &mut GameBoy, expected: &[u8], capture: Capture) -> Result<usize, String> {
     let mut elapsed = 0;
     let mut completed = 0;
     while elapsed < MAX_CYCLES {
@@ -52,12 +52,62 @@ fn compare(mut game_boy: GameBoy, expected: &[u8], capture: Capture) -> Result<u
     ))
 }
 
+fn usage() -> ExitCode {
+    let scanline = if cfg!(feature = "scanline-trace") {
+        " [--scanline LY]"
+    } else {
+        ""
+    };
+    eprintln!("Usage: framebuffer ROM REFERENCE.shades FRAME|breakpoint{scanline}");
+    ExitCode::from(2)
+}
+
+#[cfg(feature = "scanline-trace")]
+fn print_scanline_trace(game_boy: &GameBoy, expected: &[u8], ly: u8) {
+    use gb_core::ppu::scanline_trace::ScanlineEvent;
+
+    let row = usize::from(ly) * 160;
+    for sample in game_boy.get_bus().scanline_trace() {
+        let dot = sample.dot;
+        match sample.event {
+            ScanlineEvent::StatRequest => println!("LY={ly} dot={dot} STAT sets IF"),
+            ScanlineEvent::StatVector => println!("LY={ly} dot={dot} CPU reaches STAT vector"),
+            ScanlineEvent::BackgroundEnable(enabled) => {
+                println!("LY={ly} dot={dot} LCDC.0={}", u8::from(enabled));
+            }
+            ScanlineEvent::Pixel { x, shade } => {
+                let reference = expected[row + usize::from(x)];
+                println!("LY={ly} dot={dot} pixel x={x} shade={shade} reference={reference}");
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
-    let [rom, reference, capture] = arguments.as_slice() else {
-        eprintln!("Usage: framebuffer ROM REFERENCE.shades FRAME|breakpoint");
-        return ExitCode::from(2);
+    let [rom, reference, capture, extra @ ..] = arguments.as_slice() else {
+        return usage();
     };
+    #[cfg(feature = "scanline-trace")]
+    let scanline = match extra {
+        [] => None,
+        [flag, line] if flag == "--scanline" => {
+            let Some(ly) = line
+                .to_str()
+                .and_then(|line| line.parse::<u8>().ok())
+                .filter(|&ly| ly < 144)
+            else {
+                eprintln!("Scanline must be between 0 and 143");
+                return ExitCode::from(2);
+            };
+            Some(ly)
+        }
+        _ => return usage(),
+    };
+    #[cfg(not(feature = "scanline-trace"))]
+    if !extra.is_empty() {
+        return usage();
+    }
     let mode = match capture.to_str() {
         Some("breakpoint") => Capture::Breakpoint,
         Some(value) => match value.parse::<NonZeroU32>() {
@@ -70,14 +120,30 @@ fn main() -> ExitCode {
         None => return ExitCode::from(2),
     };
     let rom = Path::new(rom);
-    let (game_boy, expected) = match load(rom, Path::new(reference)) {
+    let (mut game_boy, expected) = match load(rom, Path::new(reference)) {
         Ok(fixtures) => fixtures,
         Err(error) => {
             eprintln!("ERROR dmg-abc {} ({error})", rom.display());
             return ExitCode::from(2);
         }
     };
-    match compare(game_boy, &expected, mode) {
+    #[cfg(feature = "scanline-trace")]
+    if let Some(ly) = scanline {
+        game_boy.get_mut_bus().start_scanline_trace(ly);
+    }
+
+    let result = compare(&mut game_boy, &expected, mode);
+
+    #[cfg(feature = "scanline-trace")]
+    if let (Some(ly), Ok(_)) = (scanline, &result) {
+        if game_boy.get_bus().scanline_trace().is_empty() {
+            eprintln!("ERROR no timing events captured for scanline {ly}");
+            return ExitCode::from(2);
+        }
+        print_scanline_trace(&game_boy, &expected, ly);
+    }
+
+    match result {
         Ok(0) => {
             println!(
                 "PASS dmg-abc {} ({})",

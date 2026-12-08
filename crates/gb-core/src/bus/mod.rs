@@ -421,6 +421,22 @@ impl Bus {
         self.write8(address, value)
     }
 
+    #[cfg(feature = "scanline-trace")]
+    pub fn start_scanline_trace(&mut self, ly: u8) {
+        self.ppu.start_scanline_trace(ly);
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub fn scanline_trace(&self) -> &[crate::ppu::scanline_trace::ScanlineSample] {
+        self.ppu.scanline_trace()
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn trace_stat_vector(&mut self) {
+        self.ppu
+            .record_scanline_event(crate::ppu::scanline_trace::ScanlineEvent::StatVector);
+    }
+
     // DEBUG PPU
 
     pub fn debug_ppu_registers(&self) -> (u8, u8, u8, u8, u8, u8) {

@@ -153,6 +153,11 @@ impl Cpu {
 
         self.registers.pc = vector;
 
+        #[cfg(feature = "scanline-trace")]
+        if vector == crate::bus::Interrupt::LcdStat.vector() {
+            bus.trace_stat_vector();
+        }
+
         20
     }
 

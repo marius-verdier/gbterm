@@ -51,15 +51,20 @@ def acid2():
     return compare_framebuffer(rom, reference, "30")
 
 
-def compare_framebuffer(rom, reference, capture):
+def compare_framebuffer(rom, reference, capture, scanline=None):
     with tempfile.TemporaryDirectory(dir=CACHE) as directory:
         shades = Path(directory) / "reference.shades"
         shades.write_bytes(mooneye.reference_frame(reference.read_bytes()))
-        return subprocess.run(
-            ["cargo", "run", "--locked", "--release", "-p", "gb-core",
-             "--example", "framebuffer", "--", rom, shades, capture],
-            cwd=ROOT,
-        ).returncode
+        command = [
+            "cargo", "run", "--locked", "--release", "-p", "gb-core",
+            "--example", "framebuffer",
+        ]
+        if scanline is not None:
+            command.extend(["--features", "scanline-trace"])
+        command.extend(["--", rom, shades, capture])
+        if scanline is not None:
+            command.extend(["--scanline", scanline])
+        return subprocess.run(command, cwd=ROOT).returncode
 
 
 def mealybug_rom(name, sha256):
@@ -84,10 +89,12 @@ def mealybug_rom(name, sha256):
     return rom
 
 
-def mealybug():
+def mealybug(selected=None, scanline=None):
     ok = True
     for line in (ROOT / "scripts" / "mealybug-dmg.tsv").read_text().splitlines():
         name, rom_sha, reference_sha, status = line.split("\t")
+        if selected is not None and name != selected:
+            continue
         if status not in ("required", "known-failure"):
             raise ValueError(f"unknown Mealybug status for {name}: {status}")
         rom = mealybug_rom(name + ".gb", rom_sha)
@@ -97,7 +104,9 @@ def mealybug():
             reference_sha,
             cache=CACHE,
         )
-        result = compare_framebuffer(rom, reference, "breakpoint")
+        result = compare_framebuffer(rom, reference, "breakpoint", scanline)
+        if selected is not None:
+            return result
         if status == "known-failure" and result == 1:
             print(f"Known failure: {rom.name}", flush=True)
         elif result:
@@ -105,12 +114,16 @@ def mealybug():
         elif status == "known-failure":
             print(f"New pass: {rom.name}; mark it required in the manifest.", flush=True)
             ok = False
+    if selected is not None:
+        raise ValueError(f"unknown Mealybug case: {selected}")
     return 0 if ok else 1
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--trace-mealybug":
+        return mealybug(selected=sys.argv[2], scanline=sys.argv[3])
     if len(sys.argv) != 1:
-        sys.exit("Usage: python3 scripts/verify_dmg.py")
+        sys.exit("Usage: python3 scripts/verify_dmg.py [--trace-mealybug CASE LY]")
     blargg = subprocess.run(
         ["cargo", "test", "--locked", "--workspace"],
         cwd=ROOT,

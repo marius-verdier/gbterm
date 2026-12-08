@@ -54,3 +54,25 @@ A missing fixture, invalid reference, or timeout fails CI for every case.
 
 Both cases still have raster timing mismatches. A successful verification
 command checks the existing baseline and reports these two known mismatches.
+
+To trace a failing scanline using the pinned ROM and reference image, run:
+
+```sh
+python3 scripts/verify_dmg.py --trace-mealybug m3_lcdc_bg_en_change 54
+```
+
+The trace includes the STAT request, the CPU's arrival at the STAT vector,
+changes to LCDC bit 0, and each emitted pixel with its reference shade.
+The command returns the framebuffer comparison's exit status.
+
+On line 54, gbterm starts emitting pixels at dot 98 and clears LCDC bit 0 at
+dot 106. Pixel 8 is the first to use the disabled background. The DMG-CPU B
+image has its first blanked pixel at x=4. [Missingno](https://github.com/ajoneil/missingno/tree/5e5b8d7dad46355e9bf48b53978d7d91d2ec9e23)
+matches this row, with its first visible pixel observed at dot 102 and its
+LCDC bit 0 change at dot 105. Those are emulator observations. The
+[die-derived pixel clock notes](https://raw.githubusercontent.com/ajoneil/dmg-timing-spec/85c6580e851ae7311e87c5636ba2a4f1b2ac9642/src/bg-pipeline/pixel-clock.md)
+describe the eight pipeline clocks before the first LCD pixel.
+
+A startup experiment that modeled those clocks reduced the mismatch counts
+to 11 and 173 pixels. It failed seven Mooneye cases on each profile,
+including `intr_2_0_timing` and the LCD-on timing cases.

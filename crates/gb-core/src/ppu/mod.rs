@@ -7,6 +7,11 @@ use std::collections::VecDeque;
 mod obj_pixel;
 mod sprite;
 
+#[cfg(feature = "scanline-trace")]
+pub mod scanline_trace;
+#[cfg(feature = "scanline-trace")]
+use scanline_trace::{ScanlineEvent, ScanlineSample, ScanlineTrace};
+
 const BG_STARTUP_DOTS: u8 = 12;
 const WINDOW_X_OFFSET: u8 = 7;
 const VBLANK_ENTRY_DOTS: u16 = 2;
@@ -101,6 +106,8 @@ pub struct Ppu {
     stat_visible_mode: PpuMode,
     ly_coincidence: bool,
     first_line_after_lcd_enable: bool,
+    #[cfg(feature = "scanline-trace")]
+    scanline_trace: Option<ScanlineTrace>,
 }
 
 impl Ppu {
@@ -172,6 +179,8 @@ impl Ppu {
             stat_visible_mode: PpuMode::HBlank,
             ly_coincidence: true,
             first_line_after_lcd_enable: false,
+            #[cfg(feature = "scanline-trace")]
+            scanline_trace: None,
         }
     }
 
@@ -627,6 +636,11 @@ impl Ppu {
         let request_interrupt = !self.stat_irq_line && new_line;
         self.stat_irq_line = new_line;
 
+        #[cfg(feature = "scanline-trace")]
+        if request_interrupt {
+            self.record_scanline_event(ScanlineEvent::StatRequest);
+        }
+
         request_interrupt
     }
 
@@ -687,6 +701,10 @@ impl Ppu {
         match address {
             0xFF40 => {
                 let was_enabled = self.lcd_enabled();
+                #[cfg(feature = "scanline-trace")]
+                if (self.lcdc ^ value) & 1 != 0 {
+                    self.record_scanline_event(ScanlineEvent::BackgroundEnable(value & 1 != 0));
+                }
                 self.lcdc = value;
 
                 if !self.lcd_enabled() {
@@ -698,6 +716,10 @@ impl Ppu {
                     self.first_line_after_lcd_enable = false;
                 } else if !was_enabled {
                     self.first_line_after_lcd_enable = true;
+                    #[cfg(feature = "scanline-trace")]
+                    if let Some(trace) = &mut self.scanline_trace {
+                        trace.start_line(self.ly);
+                    }
                 }
 
                 if was_enabled != self.lcd_enabled() {
@@ -790,6 +812,11 @@ impl Ppu {
             if self.ly == 154 {
                 self.ly = 0;
             }
+
+            #[cfg(feature = "scanline-trace")]
+            if let Some(trace) = &mut self.scanline_trace {
+                trace.start_line(self.ly);
+            }
         }
 
         let new_mode = self.current_mode();
@@ -846,6 +873,30 @@ impl Ppu {
         let index = y as usize * 160 + x as usize;
 
         self.framebuffer[index] = shade;
+
+        #[cfg(feature = "scanline-trace")]
+        self.record_scanline_event(ScanlineEvent::Pixel { x, shade });
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn start_scanline_trace(&mut self, ly: u8) {
+        self.scanline_trace = Some(ScanlineTrace::new(ly));
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn scanline_trace(&self) -> &[ScanlineSample] {
+        self.scanline_trace
+            .as_ref()
+            .map_or(&[], ScanlineTrace::samples)
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn record_scanline_event(&mut self, event: ScanlineEvent) {
+        if self.lcd_enabled()
+            && let Some(trace) = &mut self.scanline_trace
+        {
+            trace.record(self.ly, self.dot, event);
+        }
     }
 
     pub fn framebuffer(&self) -> &[u8; 160 * 144] {
