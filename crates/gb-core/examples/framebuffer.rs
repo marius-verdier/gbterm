@@ -23,7 +23,7 @@ fn load(rom: &Path, reference: &Path) -> Result<(GameBoy, Vec<u8>), String> {
     Ok((game_boy, expected))
 }
 
-fn compare(game_boy: &mut GameBoy, expected: &[u8], capture: Capture) -> Result<usize, String> {
+fn run_until(game_boy: &mut GameBoy, capture: Capture) -> Result<(), String> {
     let mut elapsed = 0;
     let mut completed = 0;
     while elapsed < MAX_CYCLES {
@@ -37,12 +37,7 @@ fn compare(game_boy: &mut GameBoy, expected: &[u8], capture: Capture) -> Result<
             Capture::Breakpoint => opcode == Some(0x40),
         };
         if ready {
-            return Ok(game_boy
-                .framebuffer()
-                .iter()
-                .zip(expected)
-                .filter(|(actual, expected)| **actual != **expected)
-                .count());
+            return Ok(());
         }
     }
 
@@ -59,6 +54,7 @@ fn usage() -> ExitCode {
         ""
     };
     eprintln!("Usage: framebuffer ROM REFERENCE.shades FRAME|breakpoint{scanline}");
+    eprintln!("       framebuffer --capture-breakpoint ROM OUTPUT.shades");
     ExitCode::from(2)
 }
 
@@ -85,6 +81,23 @@ fn print_scanline_trace(game_boy: &GameBoy, expected: &[u8], ly: u8) {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag, rom, output] = arguments.as_slice()
+        && flag == "--capture-breakpoint"
+    {
+        let path = Path::new(rom);
+        let result = Cartridge::from_rom_file(path)
+            .map_err(|error| error.to_string())
+            .and_then(|cart| {
+                let mut game_boy = GameBoy::new(cart);
+                run_until(&mut game_boy, Capture::Breakpoint)?;
+                fs::write(output, game_boy.framebuffer()).map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            eprintln!("ERROR dmg-abc {} ({error})", path.display());
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
     let [rom, reference, capture, extra @ ..] = arguments.as_slice() else {
         return usage();
     };
@@ -132,7 +145,14 @@ fn main() -> ExitCode {
         game_boy.get_mut_bus().start_scanline_trace(ly);
     }
 
-    let result = compare(&mut game_boy, &expected, mode);
+    let result = run_until(&mut game_boy, mode).map(|()| {
+        game_boy
+            .framebuffer()
+            .iter()
+            .zip(&expected)
+            .filter(|(actual, expected)| actual != expected)
+            .count()
+    });
 
     #[cfg(feature = "scanline-trace")]
     if let (Some(ly), Ok(_)) = (scanline, &result) {

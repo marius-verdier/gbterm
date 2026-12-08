@@ -4,3 +4,32 @@ Core baseline c6a7dac
 
 FAIL m3_lcdc_bg_en_change.gb (2914 different pixels)
 FAIL m3_lcdc_win_en_change_multiple_wx.gb (6044 different pixels)
+
+Full matrix, core 1b79120, DMG-A/B/C post-boot state
+PASS DMG-blob m2_win_en_toggle
+FAIL DMG-blob m3_bgp_change (5084 different pixels)
+FAIL DMG-blob m3_bgp_change_sprites (5736 different pixels)
+FAIL DMG-blob m3_lcdc_bg_en_change (1518 different pixels)
+FAIL DMG-CPU B m3_lcdc_bg_en_change (1742 different pixels)
+FAIL DMG-blob m3_lcdc_bg_map_change (1082 different pixels)
+FAIL DMG-blob m3_lcdc_obj_en_change (146 different pixels)
+FAIL DMG-blob m3_lcdc_obj_en_change_variant (998 different pixels)
+FAIL DMG-blob m3_lcdc_obj_size_change (234 different pixels)
+FAIL DMG-blob m3_lcdc_obj_size_change_scx (190 different pixels)
+FAIL DMG-blob m3_lcdc_tile_sel_change (1918 different pixels)
+FAIL DMG-blob m3_lcdc_tile_sel_win_change (1554 different pixels)
+FAIL DMG-blob m3_lcdc_win_en_change_multiple (485 different pixels)
+FAIL DMG-blob m3_lcdc_win_en_change_multiple_wx (900 different pixels)
+FAIL DMG-CPU B m3_lcdc_win_en_change_multiple_wx (901 different pixels)
+FAIL DMG-blob m3_lcdc_win_map_change (928 different pixels)
+FAIL DMG-blob m3_obp0_change (432 different pixels)
+FAIL DMG-blob m3_scx_high_5_bits (84 different pixels)
+FAIL DMG-blob m3_scx_low_3_bits (540 different pixels)
+FAIL DMG-blob m3_scy_change (9506 different pixels)
+FAIL DMG-blob m3_window_timing (1500 different pixels)
+FAIL DMG-blob m3_window_timing_wx_0 (1634 different pixels)
+FAIL DMG-blob m3_wx_4_change (229 different pixels)
+FAIL DMG-blob m3_wx_4_change_sprites (10 different pixels)
+FAIL DMG-blob m3_wx_5_change (638 different pixels)
+FAIL DMG-blob m3_wx_6_change (13799 different pixels)
+Mealybug DMG: 1/26 exact matches

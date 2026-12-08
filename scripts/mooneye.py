@@ -45,7 +45,7 @@ def reference_frame(png):
     width, height, depth, color, compression, filtering, interlaced = struct.unpack(
         ">IIBBBBB", png[16:29]
     )
-    if (width, height) != (160, 144) or depth not in (2, 8) or any(
+    if (width, height) != (160, 144) or depth not in (1, 2, 8) or any(
         (color, compression, filtering, interlaced)
     ):
         raise ValueError("expected a non-interlaced 160×144 grayscale PNG reference")
@@ -84,7 +84,9 @@ def reference_frame(png):
             else:
                 raise ValueError(f"invalid reference PNG filter {filter_type}")
             row[x] = (row[x] + predictor) & 0xFF
-        if depth == 2:
+        if depth == 1:
+            pixels.extend(0 if value & (1 << bit) else 3 for value in row for bit in range(7, -1, -1))
+        elif depth == 2:
             pixels.extend(3 - ((value >> shift) & 3) for value in row for shift in (6, 4, 2, 0))
         else:
             if any(value % 85 for value in row):

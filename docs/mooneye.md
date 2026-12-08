@@ -40,20 +40,24 @@ Both baseline runs used the core's then-current shared startup state. The [basel
 
 ## Mealybug Tearoom
 
-The full command also compares the two upstream [DMG-CPU B references](https://github.com/mattcurrie/mealybug-tearoom-tests/tree/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/expected/DMG-CPU%20B)
-on the DMG-A/B/C profile at the ROM's `LD B,B` breakpoint, within the same
-cycle budget. The [initial results](mealybug-baseline.txt) fix the starting
-point for the PPU work. Promote a passing case to `required` in the
-[manifest](../scripts/mealybug-dmg.tsv) so any future mismatch fails CI.
-A missing fixture, invalid reference, or timeout fails CI for every case.
+The full command runs 24 ROMs on DMG-A/B/C and compares 26 images from the
+[pinned upstream references](https://github.com/mattcurrie/mealybug-tearoom-tests/tree/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/expected).
+Each ROM runs to its `LD B,B` breakpoint within the same cycle budget.
+The runner compares that capture against its DMG-blob image and, for two
+ROMs, also its DMG-CPU B image. Upstream published different images for
+those two hardware targets. The [manifest](../scripts/mealybug-dmg.tsv)
+lists the ROM name, ROM SHA-256, DMG-blob PNG SHA-256 and optional DMG-CPU B
+PNG SHA-256 in that order.
 
-| DMG-CPU B case | Initial differing pixels | Current differing pixels |
-| --- | ---: | ---: |
-| `m3_lcdc_bg_en_change` | 2,914 | 1,742 |
-| `m3_lcdc_win_en_change_multiple_wx` | 6,044 | 901 |
+Every comparison requires all 23,040 pixels to match. Any difference, timeout
+or fixture error fails verification. The runner reports every comparison.
+The [initial full baseline](mealybug-baseline.txt) recorded **1/26 exact**
+on core `1b79120`. Run just this matrix, or one ROM, with:
 
-Both cases still have raster timing mismatches. A successful verification
-command checks the existing baseline and reports these two known mismatches.
+```sh
+python3 scripts/verify_dmg.py --mealybug
+python3 scripts/verify_dmg.py --mealybug m3_lcdc_bg_en_change
+```
 
 To trace a failing scanline using the pinned ROM and reference image, run:
 
@@ -61,6 +65,8 @@ To trace a failing scanline using the pinned ROM and reference image, run:
 python3 scripts/verify_dmg.py --trace-mealybug m3_lcdc_bg_en_change 54
 ```
 
+Tracing defaults to DMG-CPU B when available. Pass `DMG-blob` or
+`'DMG-CPU B'` after the scanline to select a reference.
 The trace includes the STAT request, the CPU's arrival at the STAT vector,
 changes to LCDC bit 0, and each emitted pixel with its reference shade.
 The command returns the framebuffer comparison's exit status.

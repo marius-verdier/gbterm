@@ -3,12 +3,14 @@
 import hashlib
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 from urllib.parse import quote
 import zipfile
+import zlib
 
 import mooneye
 
@@ -89,41 +91,87 @@ def mealybug_rom(name, sha256):
     return rom
 
 
-def mealybug(selected=None, scanline=None):
-    ok = True
+def mealybug_cases(selected):
+    cases = {}
     for line in (ROOT / "scripts" / "mealybug-dmg.tsv").read_text().splitlines():
-        name, rom_sha, reference_sha, status = line.split("\t")
-        if selected is not None and name != selected:
-            continue
-        if status not in ("required", "known-failure"):
-            raise ValueError(f"unknown Mealybug status for {name}: {status}")
-        rom = mealybug_rom(name + ".gb", rom_sha)
-        reference = mooneye.download(
-            name + ".png",
-            f"{MEALYBUG_SOURCE}/expected/DMG-CPU%20B/{name}.png",
-            reference_sha,
-            cache=CACHE,
-        )
-        result = compare_framebuffer(rom, reference, "breakpoint", scanline)
-        if selected is not None:
-            return result
-        if status == "known-failure" and result == 1:
-            print(f"Known failure: {rom.name}", flush=True)
-        elif result:
-            ok = False
-        elif status == "known-failure":
-            print(f"New pass: {rom.name}; mark it required in the manifest.", flush=True)
-            ok = False
+        name, rom_sha, blob_sha, cpu_b_sha = line.split("\t")
+        if name in cases:
+            raise ValueError(f"duplicate Mealybug case: {name}")
+        references = {"DMG-blob": blob_sha}
+        if cpu_b_sha != "-":
+            references["DMG-CPU B"] = cpu_b_sha
+        cases[name] = rom_sha, references
+    if len(cases) != 24 or sum(len(refs) for _, refs in cases.values()) != 26:
+        raise ValueError("expected 24 Mealybug DMG ROMs with 26 references in the pinned manifest")
     if selected is not None:
-        raise ValueError(f"unknown Mealybug case: {selected}")
-    return 0 if ok else 1
+        if selected not in cases:
+            raise ValueError(f"unknown Mealybug case: {selected}")
+        return {selected: cases[selected]}
+    return cases
+
+
+def capture_mealybug(rom):
+    with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+        output = Path(directory) / "actual.shades"
+        command = [
+            "cargo", "run", "--quiet", "--locked", "--release", "-p", "gb-core",
+            "--example", "framebuffer", "--", "--capture-breakpoint", rom, output,
+        ]
+        subprocess.run(command, cwd=ROOT, check=True)
+        actual = output.read_bytes()
+        if len(actual) != 160 * 144:
+            raise ValueError("incomplete framebuffer capture")
+        return actual
+
+
+def mealybug(selected=None, scanline=None, trace_target=None):
+    passed = total = 0
+    for name, (rom_sha, references) in mealybug_cases(selected).items():
+        if scanline is not None:
+            target = trace_target or ("DMG-CPU B" if "DMG-CPU B" in references else "DMG-blob")
+            if target not in references:
+                raise ValueError(f"no {target} reference for {name}")
+            references = {target: references[target]}
+        total += len(references)
+        try:
+            rom = mealybug_rom(name + ".gb", rom_sha)
+            if scanline is None:
+                actual = capture_mealybug(rom)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+            for target in references:
+                print(f"ERROR {target} {name} ({error})", flush=True)
+            continue
+
+        for target, sha in references.items():
+            try:
+                reference = mooneye.download(
+                    name + ".png", f"{MEALYBUG_SOURCE}/expected/{quote(target)}/{name}.png",
+                    sha, cache=CACHE / target,
+                )
+                if scanline is not None:
+                    return compare_framebuffer(rom, reference, "breakpoint", scanline)
+                expected = mooneye.reference_frame(reference.read_bytes())
+                differences = sum(a != b for a, b in zip(actual, expected))
+                if differences:
+                    print(f"FAIL {target} {name} ({differences} different pixels)", flush=True)
+                else:
+                    passed += 1
+                    print(f"PASS {target} {name}", flush=True)
+            except (OSError, ValueError, zlib.error, struct.error) as error:
+                print(f"ERROR {target} {name} ({error})", flush=True)
+
+    print(f"Mealybug DMG: {passed}/{total} exact matches", flush=True)
+    return int(passed != total)
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--trace-mealybug":
-        return mealybug(selected=sys.argv[2], scanline=sys.argv[3])
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--trace-mealybug":
+        target = sys.argv[4] if len(sys.argv) == 5 else None
+        return mealybug(sys.argv[2], sys.argv[3], target)
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "--mealybug":
+        return mealybug(sys.argv[2] if len(sys.argv) == 3 else None)
     if len(sys.argv) != 1:
-        sys.exit("Usage: python3 scripts/verify_dmg.py [--trace-mealybug CASE LY]")
+        sys.exit("Usage: verify_dmg.py [--mealybug [CASE] | --trace-mealybug CASE LY [TARGET]]")
     blargg = subprocess.run(
         ["cargo", "test", "--locked", "--workspace"],
         cwd=ROOT,
