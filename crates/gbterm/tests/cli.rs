@@ -6,7 +6,8 @@ fn headless_rom_still_exports_four_pgm_frames() {
     let rom_path = dir.path().join("headless.gb");
     let mut rom = vec![0; 0x8000];
     rom[0x100..0x103].copy_from_slice(&[0xC3, 0x50, 0x01]); // JP 0150
-    rom[0x150..0x153].copy_from_slice(&[0xC3, 0x50, 0x01]);
+    // Set every background shade to white, then loop on the test frame.
+    rom[0x150..0x155].copy_from_slice(&[0xAF, 0xE0, 0x47, 0x18, 0xFE]);
     rom[0x147] = 0x03; // MBC1 + RAM + battery
     rom[0x149] = 0x02; // 8 KiB RAM
     fs::write(&rom_path, rom).unwrap();

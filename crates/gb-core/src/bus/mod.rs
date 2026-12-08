@@ -112,10 +112,40 @@ impl Bus {
         bus.serial = Serial::with_clock_phase(serial_clock);
         bus.apu = Apu::after_boot();
         bus.ppu = Ppu::after_boot(ly, dot);
+        bus.load_boot_logo(revision);
         bus.joypad.write(0);
         bus.dma = 0xFF;
         bus.interrupt_flag = 1;
         bus
+    }
+
+    fn load_boot_logo(&mut self, revision: DmgRevision) {
+        // Each header nibble encodes four pixels. The boot ROM doubles them
+        // horizontally and vertically in the low bitplane of tiles 1–24.
+        let mut offset = 0x10;
+        for address in 0x104..=0x133 {
+            let byte = self.read8(address);
+            for nibble in [byte >> 4, byte & 0x0F] {
+                let mut row = 0;
+                for bit in (0..4).rev() {
+                    row = (row << 2) | (3 * ((nibble >> bit) & 1));
+                }
+                self.vram[offset] = row;
+                self.vram[offset + 2] = row;
+                offset += 4;
+            }
+        }
+
+        for tile in 0..24 {
+            self.vram[0x1904 + (tile / 12) * 32 + tile % 12] = tile as u8 + 1;
+        }
+        if revision == DmgRevision::DmgAbc {
+            let trademark = [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C];
+            for (row, bits) in trademark.into_iter().enumerate() {
+                self.vram[0x190 + row * 2] = bits;
+            }
+            self.vram[0x1910] = 25;
+        }
     }
 
     fn start_dma(&mut self, value: u8) {
@@ -459,6 +489,21 @@ impl Bus {
 mod tests {
     use super::test_utils::make_test_bus;
     use super::*;
+
+    #[test]
+    fn cartridge_entry_preserves_the_boot_logo_in_vram() {
+        for revision in [DmgRevision::Dmg0, DmgRevision::DmgAbc] {
+            let mut rom = crate::cartridge::test_utils::make_test_rom();
+            rom[0x104] = 0xCE;
+            let bus = Bus::after_boot(Cartridge::new(rom).unwrap(), revision);
+            assert_eq!(&bus.vram[0x10..0x18], &[0xF0, 0, 0xF0, 0, 0xFC, 0, 0xFC, 0]);
+            assert_eq!(bus.read8(0x9904), 1);
+            assert_eq!(bus.read8(0x992F), 24);
+            let later_dmg = revision == DmgRevision::DmgAbc;
+            assert_eq!(bus.read8(0x9910), if later_dmg { 25 } else { 0 });
+            assert_eq!(bus.read8(0x8190), if later_dmg { 0x3C } else { 0 });
+        }
+    }
 
     #[test]
     fn read_is_well_directed_to_components() {
