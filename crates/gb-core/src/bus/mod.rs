@@ -713,15 +713,33 @@ mod tests {
     }
 
     #[test]
-    fn ppu_vblank_requests_interrupt() {
+    fn ly_reaches_144_two_dots_before_the_vblank_interrupt() {
         let mut bus = make_test_bus();
-
         bus.write8(0xFF40, 0x80);
 
         for _ in 0..(456 * 144) {
             bus.tick();
+            assert_eq!(bus.read8(0xFF0F) & 1, 0);
+            if bus.read8(0xFF44) == 144 {
+                break;
+            }
         }
 
-        assert_ne!(bus.read8(0xFF0F) & 0x01, 0);
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF41) & 3, 0);
+
+        bus.tick();
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF41) & 3, 0);
+        assert_eq!(bus.read8(0xFF0F) & 1, 0);
+
+        bus.tick();
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF41) & 3, 1);
+        assert_eq!(bus.read8(0xFF0F) & 1, 1);
+
+        bus.write8(0xFF0F, 0);
+        bus.tick();
+        assert_eq!(bus.read8(0xFF0F) & 1, 0);
     }
 }

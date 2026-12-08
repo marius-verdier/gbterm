@@ -43,7 +43,11 @@ impl Probe {
 
     fn measure(&self, revision: DmgRevision) -> Result<(), String> {
         let (mut gb, start) = self.start(revision, false);
-        let to_if = wait_for(&mut gb, |bus| {
+        let mut ly_144_dot = None;
+        let to_if = wait_for(&mut gb, |bus, elapsed| {
+            if bus.read8(LY) == 144 {
+                ly_144_dot.get_or_insert(start + elapsed);
+            }
             bus.read8(INTERRUPT_FLAGS) & self.interrupt_mask != 0
         })
         .ok_or_else(|| format!("{}: no IF edge in one scanline", self.name))?;
@@ -56,8 +60,14 @@ impl Probe {
             bus.read8(LY),
             bus.read8(STAT) & 3,
         );
+        if let Some(dot) = ly_144_dot {
+            println!(
+                "  LY first read 144 at dot {dot} ({} dots before IF)",
+                edge - dot
+            );
+        }
         if self.scanline < 144 {
-            let to_mode_3 = wait_for(&mut gb, |bus| bus.read8(STAT) & 3 == 3)
+            let to_mode_3 = wait_for(&mut gb, |bus, _| bus.read8(STAT) & 3 == 3)
                 .ok_or_else(|| format!("{}: Mode 3 did not follow the IF edge", self.name))?;
             println!("  IF to readable Mode 3: {to_mode_3} dots");
         }
@@ -98,9 +108,9 @@ impl Probe {
     }
 }
 
-fn wait_for(gb: &mut GameBoy, condition: impl Fn(&Bus) -> bool) -> Option<u32> {
+fn wait_for(gb: &mut GameBoy, mut condition: impl FnMut(&Bus, u32) -> bool) -> Option<u32> {
     for elapsed in 0..DOTS_PER_LINE {
-        if condition(gb.get_bus()) {
+        if condition(gb.get_bus(), elapsed) {
             return Some(elapsed);
         }
         tick(gb, 1);

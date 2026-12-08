@@ -9,6 +9,7 @@ mod sprite;
 
 const BG_STARTUP_DOTS: u8 = 12;
 const WINDOW_X_OFFSET: u8 = 7;
+const VBLANK_ENTRY_DOTS: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FetcherStep {
@@ -229,11 +230,25 @@ impl Ppu {
     fn update_ly_coincidence(&mut self) {
         if self.lcd_enabled() {
             let line_transition = self.dot == 0 && (1..144).contains(&self.ly);
-            self.ly_coincidence = !line_transition && self.read_ly() == self.lyc;
+            self.ly_coincidence = !line_transition && self.ly_for_coincidence() == self.lyc;
         }
     }
 
+    fn vblank_entry_pending(&self) -> bool {
+        self.ly == 143 && self.dot >= self.scanline_length() - VBLANK_ENTRY_DOTS
+    }
+
     fn read_ly(&self) -> u8 {
+        // The DMG-CPU B latches Mode 1 half an M-cycle after LY advances to 144.
+        // See ajoneil/dmg-timing-spec, "Mode 0 → Mode 2 / Mode 1".
+        if self.vblank_entry_pending() {
+            144
+        } else {
+            self.ly_for_coincidence()
+        }
+    }
+
+    fn ly_for_coincidence(&self) -> u8 {
         // LY becomes zero early on the last line of VBlank.
         if self.ly == 153 && self.dot >= 4 {
             0
@@ -591,9 +606,10 @@ impl Ppu {
 
         let mode = self.current_mode();
 
-        let vblank_entry = self.ly == 144 && self.dot == 0;
         let lyc_s = self.stat & 0x40 != 0 && self.ly_coincidence;
-        let mode_2_s = self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || vblank_entry);
+        // The line-end pulse clocks both LY and the Mode 2 STAT source.
+        let mode_2_s =
+            self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || self.vblank_entry_pending());
         let mode_1_s = self.stat & 0x10 != 0 && mode == PpuMode::VBlank;
         let mode_0_s = self.stat & 0x08 != 0 && mode == PpuMode::HBlank;
 
@@ -1036,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn ppu_requests_vblank_when_line_144_starts() {
+    fn ppu_requests_vblank_when_mode_1_starts() {
         let mut ppu = Ppu::new();
 
         let vram = [0u8; 0x2000];
@@ -1050,13 +1066,25 @@ mod tests {
 
         assert_eq!(ppu.read_register(0xFF44), 143);
 
-        for _ in 0..455 {
+        for _ in 0..453 {
             let result = ppu.tick(&vram, &oam);
             assert!(!result.request_vblank);
         }
 
+        assert_eq!(ppu.read_register(0xFF44), 143);
+        assert!(!ppu.write_register(0xFF41, 0x20));
+
+        for request_stat in [true, false] {
+            let result = ppu.tick(&vram, &oam);
+            assert!(!result.request_vblank);
+            assert_eq!(result.request_stat, request_stat);
+            assert_eq!(ppu.read_register(0xFF44), 144);
+            assert_eq!(ppu.read_register(0xFF41) & 0b11, 0);
+        }
+
         let result = ppu.tick(&vram, &oam);
 
+        assert!(!result.request_stat);
         assert!(result.request_vblank);
         assert_eq!(ppu.read_register(0xFF44), 144);
         assert_eq!(ppu.read_register(0xFF41) & 0b11, 1);
