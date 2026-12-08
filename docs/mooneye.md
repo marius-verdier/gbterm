@@ -50,7 +50,7 @@ A missing fixture, invalid reference, or timeout fails CI for every case.
 | DMG-CPU B case | Initial differing pixels | Current differing pixels |
 | --- | ---: | ---: |
 | `m3_lcdc_bg_en_change` | 2,914 | 1,742 |
-| `m3_lcdc_win_en_change_multiple_wx` | 6,044 | 929 |
+| `m3_lcdc_win_en_change_multiple_wx` | 6,044 | 901 |
 
 Both cases still have raster timing mismatches. A successful verification
 command checks the existing baseline and reports these two known mismatches.

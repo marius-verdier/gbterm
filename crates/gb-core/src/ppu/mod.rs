@@ -7,6 +7,9 @@ use std::collections::VecDeque;
 mod obj_pixel;
 mod sprite;
 
+const BG_STARTUP_DOTS: u8 = 12;
+const WINDOW_X_OFFSET: u8 = 7;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FetcherStep {
     Tile,
@@ -67,6 +70,7 @@ pub struct Ppu {
 
     fetcher_first_pass: bool,
     pixel_x: u8,
+    startup_ticks: u8,
     pixels_to_discard: u8,
 
     fetching_window: bool,
@@ -136,6 +140,7 @@ impl Ppu {
 
             fetcher_first_pass: true,
             pixel_x: 0,
+            startup_ticks: 0,
             pixels_to_discard: 0,
 
             fetching_window: false,
@@ -195,6 +200,7 @@ impl Ppu {
 
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
+        self.startup_ticks = 0;
         self.pixels_to_discard = self.scx & 0x07;
 
         self.fetching_window = false;
@@ -482,6 +488,10 @@ impl Ppu {
             self.start_window_fetch();
         }
 
+        if self.startup_ticks < BG_STARTUP_DOTS {
+            self.startup_ticks += 1;
+        }
+
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
@@ -522,12 +532,19 @@ impl Ppu {
             return false;
         }
 
-        let window_left = self.wx as i16 - 7;
-        self.pixel_x as i16 == window_left.max(0)
+        // The WX comparator sees seven positions before the first visible
+        // pixel. The initial tile fetch consumes the preceding startup dots.
+        if self.startup_ticks < BG_STARTUP_DOTS {
+            let start = BG_STARTUP_DOTS - WINDOW_X_OFFSET;
+            self.startup_ticks.checked_sub(start) == Some(self.wx)
+        } else {
+            self.pixels_to_discard == 0 && self.pixel_x + WINDOW_X_OFFSET == self.wx
+        }
     }
 
     fn start_window_fetch(&mut self) {
         self.fetching_window = true;
+        self.fetcher_first_pass = false;
         self.bg_fifo.clear();
 
         self.fetcher_step = FetcherStep::Tile;
@@ -538,7 +555,7 @@ impl Ppu {
         self.fetched_low = 0;
         self.fetched_high = 0;
 
-        self.pixels_to_discard = 7u8.saturating_sub(self.wx);
+        self.pixels_to_discard = WINDOW_X_OFFSET.saturating_sub(self.wx);
     }
 
     fn current_mode(&self) -> PpuMode {
@@ -1211,31 +1228,22 @@ mod tests {
 
     #[test]
     fn window_restart_adds_six_t_cycles_to_mode3() {
-        let mut ppu = Ppu::new();
-        let vram = [0u8; 0x2000];
+        for wx in [7, 47] {
+            let mut ppu = Ppu::new();
+            let vram = [0u8; 0x2000];
+            ppu.write_register(0xFF40, 0xA1);
+            ppu.write_register(0xFF4B, wx);
+            ppu.begin_bg_pipeline();
 
-        // LCD + Window + BG.
-        ppu.write_register(0xFF40, 0xA1);
-
-        // Window starts at x = 40.
-        ppu.write_register(0xFF4A, 0);
-        ppu.write_register(0xFF4B, 47);
-
-        ppu.begin_bg_pipeline();
-
-        let mut cycles = 0;
-        let mut pixels = 0;
-
-        while pixels < 160 {
-            cycles += 1;
-
-            if ppu.tick_bg_pipeline(&vram).is_some() {
-                pixels += 1;
-            }
+            let mut pixels = 0;
+            let cycles = (1..=200)
+                .find(|_| {
+                    pixels += usize::from(ppu.tick_bg_pipeline(&vram).is_some());
+                    pixels == 160
+                })
+                .unwrap();
+            assert_eq!(cycles, 178, "WX={wx}");
         }
-
-        assert_eq!(pixels, 160);
-        assert_eq!(cycles, 178);
     }
 
     #[test]
