@@ -218,9 +218,7 @@ impl Ppu {
 
         self.fetching_window = false;
         self.mode3_finished = false;
-        if self.ly == self.wy {
-            self.window_y_triggered = true;
-        }
+        self.sample_window_y();
 
         self.next_sprite_index = 0;
 
@@ -344,7 +342,12 @@ impl Ppu {
             return false;
         };
 
-        sprite.x as u16 <= self.pixel_x as u16 + 8
+        let beam_x = if self.startup_ticks < BG_STARTUP_DOTS {
+            self.startup_ticks.saturating_sub(BG_STARTUP_DOTS - 8)
+        } else {
+            self.pixel_x + 8
+        };
+        sprite.x <= beam_x
     }
 
     fn start_obj_fetch(&mut self) {
@@ -541,7 +544,15 @@ impl Ppu {
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
-        let fetched_color_id = self.bg_fifo.pop_front()?;
+        // An armed WX match at a tile boundary delays the shifter reload by
+        // one pixel. The LCD shifts out colour zero while OBJ shifts normally.
+        let second_window_match = self.fetching_window && self.fetcher_x > 1;
+        let window_match = self.window_y_triggered
+            && self.wx == self.pixel_x + WINDOW_X_OFFSET
+            && self.pixels_to_discard == 0
+            && self.bg_fifo.len() == 8;
+        let slip = window_match && (second_window_match || self.lcdc & 0x20 == 0);
+        let fetched_color_id = if slip { 0 } else { self.bg_fifo.pop_front()? };
         let color_id = if self.lcdc & 0x01 != 0 {
             fetched_color_id
         } else {
@@ -603,6 +614,12 @@ impl Ppu {
         self.fetched_high = 0;
 
         self.pixels_to_discard = WINDOW_X_OFFSET.saturating_sub(self.wx);
+    }
+
+    fn sample_window_y(&mut self) {
+        if self.ly < 144 && self.ly == self.wy && self.lcdc & 0x20 != 0 {
+            self.window_y_triggered = true;
+        }
     }
 
     fn current_mode(&self) -> PpuMode {
@@ -777,6 +794,9 @@ impl Ppu {
             return result;
         }
 
+        if self.dot.is_multiple_of(4) {
+            self.sample_window_y();
+        }
         let previous_mode = self.current_mode();
         if self.current_mode() == PpuMode::Drawing {
             if let Some((x, color_id, obj_pixel)) = self.tick_bg_pipeline(vram) {
