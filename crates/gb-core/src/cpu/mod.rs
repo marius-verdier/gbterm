@@ -79,6 +79,15 @@ impl Cpu {
             self.tcycle(bus);
             return;
         }
+        if matches!(address, 0xFF42 | 0xFF43 | 0xFF47..=0xFF4B) {
+            // The PPU register write strobe opens at T3 of this M-cycle.
+            self.tcycle(bus);
+            self.tcycle(bus);
+            bus.cpu_write8(address, value);
+            self.tcycle(bus);
+            self.tcycle(bus);
+            return;
+        }
         if address == 0xFF40 {
             let old = bus.read8(address);
             if old & value & 0x80 != 0 {

@@ -78,6 +78,7 @@ pub struct Ppu {
     pixel_x: u8,
     startup_ticks: u8,
     pixels_to_discard: u8,
+    fine_scroll_counter: Option<u8>,
 
     fetching_window: bool,
 
@@ -150,6 +151,7 @@ impl Ppu {
             pixel_x: 0,
             startup_ticks: 0,
             pixels_to_discard: 0,
+            fine_scroll_counter: None,
 
             fetching_window: false,
 
@@ -211,7 +213,8 @@ impl Ppu {
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
         self.startup_ticks = 0;
-        self.pixels_to_discard = self.scx & 0x07;
+        self.pixels_to_discard = 0;
+        self.fine_scroll_counter = Some(0);
 
         self.fetching_window = false;
         self.mode3_finished = false;
@@ -434,6 +437,11 @@ impl Ppu {
                     self.bg_fifo.push_back(color_id);
                 }
 
+                if self.fetcher_x != 0 && self.fine_scroll_counter.is_some() {
+                    // A live SCX change can skip the match. Reload the fine
+                    // counter on the next tile boundary.
+                    self.fine_scroll_counter = Some(0);
+                }
                 self.fetcher_x = self.fetcher_x.wrapping_add(1);
 
                 self.fetcher_step = FetcherStep::Tile;
@@ -516,6 +524,20 @@ impl Ppu {
             self.startup_ticks += 1;
         }
 
+        // After the startup tile fetch the fine counter compares against
+        // live SCX each dot. Once it matches, later writes only affect the
+        // tile address. Discarding one FIFO pixel per missed clock preserves
+        // the shifter position without advancing the visible X coordinate.
+        if !self.fetcher_first_pass
+            && let Some(count) = self.fine_scroll_counter
+        {
+            if count == self.scx & 7 {
+                self.fine_scroll_counter = None;
+            } else {
+                self.pixels_to_discard = self.pixels_to_discard.saturating_add(1);
+                self.fine_scroll_counter = Some((count + 1).min(7));
+            }
+        }
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
@@ -568,6 +590,7 @@ impl Ppu {
 
     fn start_window_fetch(&mut self) {
         self.fetching_window = true;
+        self.fine_scroll_counter = None;
         self.fetcher_first_pass = false;
         self.bg_fifo.clear();
 
