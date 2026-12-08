@@ -14,7 +14,7 @@ use scanline_trace::{ScanlineEvent, ScanlineSample, ScanlineTrace};
 
 const BG_STARTUP_DOTS: u8 = 12;
 const WINDOW_X_OFFSET: u8 = 7;
-const VBLANK_ENTRY_DOTS: u16 = 2;
+const LINE_END_LEAD: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FetcherStep {
@@ -244,15 +244,15 @@ impl Ppu {
         }
     }
 
-    fn vblank_entry_pending(&self) -> bool {
-        self.ly == 143 && self.dot >= self.scanline_length() - VBLANK_ENTRY_DOTS
+    fn visible_line_ending(&self) -> bool {
+        self.ly < 144 && self.dot >= self.scanline_length() - LINE_END_LEAD
     }
 
     fn read_ly(&self) -> u8 {
-        // The DMG-CPU B latches Mode 1 half an M-cycle after LY advances to 144.
-        // See ajoneil/dmg-timing-spec, "Mode 0 → Mode 2 / Mode 1".
-        if self.vblank_entry_pending() {
-            144
+        // The line-end pulse advances LY and drives the Mode 2 STAT source.
+        // The PPU enters the next mode half an M-cycle later.
+        if self.visible_line_ending() {
+            self.ly + 1
         } else {
             self.ly_for_coincidence()
         }
@@ -527,11 +527,12 @@ impl Ppu {
             self.startup_ticks += 1;
         }
 
-        // After the startup tile fetch the fine counter compares against
+        // At the end of the startup tile fetch the fine counter compares against
         // live SCX each dot. Once it matches, later writes only affect the
         // tile address. Discarding one FIFO pixel per missed clock preserves
         // the shifter position without advancing the visible X coordinate.
-        if !self.fetcher_first_pass
+        if (!self.fetcher_first_pass
+            || (self.fetcher_step == FetcherStep::DataHigh && self.fetcher_ticks == 1))
             && let Some(count) = self.fine_scroll_counter
         {
             if count == self.scx & 7 {
@@ -592,8 +593,8 @@ impl Ppu {
         // The WX comparator sees seven positions before the first visible
         // pixel. The initial tile fetch consumes the preceding startup dots.
         if self.startup_ticks < BG_STARTUP_DOTS {
-            let start = BG_STARTUP_DOTS - WINDOW_X_OFFSET;
-            self.startup_ticks.checked_sub(start) == Some(self.wx)
+            let start = BG_STARTUP_DOTS - 8;
+            self.wx < WINDOW_X_OFFSET && self.startup_ticks.checked_sub(start) == Some(self.wx)
         } else {
             self.pixels_to_discard == 0 && self.pixel_x + WINDOW_X_OFFSET == self.wx
         }
@@ -658,7 +659,7 @@ impl Ppu {
         let lyc_s = self.stat & 0x40 != 0 && self.ly_coincidence;
         // The line-end pulse clocks both LY and the Mode 2 STAT source.
         let mode_2_s =
-            self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || self.vblank_entry_pending());
+            self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || self.visible_line_ending());
         let mode_1_s = self.stat & 0x10 != 0 && mode == PpuMode::VBlank;
         let mode_0_s = self.stat & 0x08 != 0 && mode == PpuMode::HBlank;
 
@@ -855,10 +856,15 @@ impl Ppu {
             if self.ly == 154 {
                 self.ly = 0;
             }
+        }
 
-            #[cfg(feature = "scanline-trace")]
+        #[cfg(feature = "scanline-trace")]
+        if (self.ly == 0 && self.dot == 0)
+            || (self.visible_line_ending() && self.dot == self.scanline_length() - LINE_END_LEAD)
+        {
+            let ly = self.read_ly();
             if let Some(trace) = &mut self.scanline_trace {
-                trace.start_line(self.ly);
+                trace.start_line(ly);
             }
         }
 
@@ -935,10 +941,15 @@ impl Ppu {
 
     #[cfg(feature = "scanline-trace")]
     pub(crate) fn record_scanline_event(&mut self, event: ScanlineEvent) {
+        let (ly, dot) = if self.visible_line_ending() {
+            (self.ly + 1, self.dot as i16 - self.scanline_length() as i16)
+        } else {
+            (self.ly, self.dot as i16)
+        };
         if self.lcd_enabled()
             && let Some(trace) = &mut self.scanline_trace
         {
-            trace.record(self.ly, self.dot, event);
+            trace.record(ly, dot, event);
         }
     }
 

@@ -10,7 +10,7 @@ pub enum ScanlineEvent {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScanlineSample {
-    pub dot: u16,
+    pub dot: i16,
     pub event: ScanlineEvent,
 }
 
@@ -33,7 +33,7 @@ impl ScanlineTrace {
         }
     }
 
-    pub(super) fn record(&mut self, ly: u8, dot: u16, event: ScanlineEvent) {
+    pub(super) fn record(&mut self, ly: u8, dot: i16, event: ScanlineEvent) {
         if ly == self.ly {
             self.samples.push(ScanlineSample { dot, event });
         }
