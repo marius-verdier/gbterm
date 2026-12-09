@@ -81,6 +81,9 @@ pub struct Ppu {
     bgp_written: bool,
     emitted_since_bgp_write: bool,
     window_x_match: bool,
+    previous_window_x_match: bool,
+    window_disabled_at_pixel: bool,
+    window_restore_strobe: bool,
     window_startup_wait: u8,
     framebuffer: [u8; 160 * 144],
     window_line: u8,
@@ -157,6 +160,9 @@ impl Ppu {
             bgp_written: false,
             emitted_since_bgp_write: false,
             window_x_match: false,
+            previous_window_x_match: false,
+            window_disabled_at_pixel: false,
+            window_restore_strobe: false,
             window_startup_wait: 0,
             framebuffer: [0; 160 * 144],
             window_line: 0,
@@ -236,6 +242,8 @@ impl Ppu {
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
         self.window_x_match = false;
+        self.previous_window_x_match = false;
+        self.window_disabled_at_pixel = false;
         self.window_startup_wait = 0;
         self.startup_ticks = 0;
         self.pixels_to_discard = 0;
@@ -393,6 +401,16 @@ impl Ppu {
     fn tick_obj_fetch(&mut self, vram: &[u8; 0x2000]) {
         debug_assert!(self.obj_fetch_active);
 
+        // While the sprite waits for the VRAM bus the BG fetcher completes
+        // its current tile. The sprite takes the bus after its trigger dot.
+        if self.startup_ticks == BG_STARTUP_DOTS
+            && (self.obj_fetch_wait > 0 || self.obj_fetch_ticks == 0)
+            && self.lcdc & 2 != 0
+            && !self.obj_disable_strobe
+        {
+            self.tick_bg_fetcher(vram);
+        }
+
         if self.obj_fetch_wait > 0 {
             self.obj_fetch_wait -= 1;
             return;
@@ -470,42 +488,40 @@ impl Ppu {
             return;
         }
 
-        if self.fetching_window && self.lcdc & 0x20 == 0 && self.fetcher_step == FetcherStep::Tile {
-            // The fetcher samples WIN_EN at the start of a tile. Pixels already
+        let leaving_window = self.fetching_window
+            && self.lcdc & 0x20 == 0
+            && !self.window_restore_strobe
+            && self.fetcher_step == FetcherStep::Tile;
+        // A disable can cancel the window's first tile before the map read
+        // completes. Subsequent tiles keep the index already on the VRAM bus.
+        let cancel_start = leaving_window && self.fetcher_x == 0;
+        if leaving_window {
+            // Window disable changes the tilemap driver. Pixels already
             // in the FIFO still reach the LCD before the first background tile.
             self.fetching_window = false;
             self.window_line = self.window_line.wrapping_add(1);
             self.fetcher_x = ((usize::from(self.pixel_x) + self.bg_fifo.len()) / 8) as u8;
         }
 
+        // Drive the VRAM address on the first dot of each two-dot read.
+        // The two bitplanes have independent live LCDC and scroll inputs.
+        if self.fetcher_ticks == 0 || cancel_start {
+            match self.fetcher_step {
+                FetcherStep::Tile => self.fetched_tile = self.fetch_tile_id(vram),
+                FetcherStep::DataLow => self.fetched_low = vram[self.fetch_tile_row_offset()],
+                FetcherStep::DataHigh => self.fetched_high = vram[self.fetch_tile_row_offset() + 1],
+                FetcherStep::Push => unreachable!(),
+            }
+        }
         self.fetcher_ticks += 1;
-
         if self.fetcher_ticks < 2 {
             return;
         }
-
         self.fetcher_ticks = 0;
-
         match self.fetcher_step {
-            FetcherStep::Tile => {
-                self.fetched_tile = self.fetch_tile_id(vram);
-
-                self.fetcher_step = FetcherStep::DataLow;
-            }
-
-            FetcherStep::DataLow => {
-                let offset = self.fetch_tile_row_offset();
-
-                self.fetched_low = vram[offset];
-
-                self.fetcher_step = FetcherStep::DataHigh;
-            }
-
+            FetcherStep::Tile => self.fetcher_step = FetcherStep::DataLow,
+            FetcherStep::DataLow => self.fetcher_step = FetcherStep::DataHigh,
             FetcherStep::DataHigh => {
-                let offset = self.fetch_tile_row_offset();
-
-                self.fetched_high = vram[offset + 1];
-
                 // The first fetch sequence is discarded.
                 // This creates the Mode 3 startup delay.
                 if self.fetcher_first_pass {
@@ -571,7 +587,11 @@ impl Ppu {
             && self.wx == self.pixel_x + WINDOW_X_OFFSET
             && self.pixels_to_discard == 0
             && self.bg_fifo.len() == 8;
-        let slip = window_match && (second_window_match || self.lcdc & 0x20 == 0);
+        let slip = window_match
+            && (second_window_match
+                || (self.lcdc & 0x20 == 0
+                    && !self.fetching_window
+                    && self.window_disabled_at_pixel));
         let fetched_color_id = if slip { 0 } else { self.bg_fifo.pop_front()? };
 
         // Fine scrolling and a window that starts off-screen discard FIFO pixels.
@@ -588,6 +608,8 @@ impl Ppu {
         let obj_pixel = self.obj_fifo.pop_front().flatten();
         // The WX comparison is captured before the next visible pixel.
         // A register write between capture and window startup preserves the hit.
+        self.previous_window_x_match = self.window_x_match;
+        self.window_disabled_at_pixel = self.lcdc & 0x20 == 0;
         self.window_x_match = self.pixel_x + 1 + WINDOW_X_OFFSET == self.wx;
         self.pixel_x += 1;
 
@@ -599,7 +621,10 @@ impl Ppu {
             return false;
         }
 
-        if self.lcdc & 0x20 == 0 || self.lcdc & 0x01 == 0 || !self.window_y_triggered {
+        if (self.lcdc & 0x20 == 0 && !self.window_restore_strobe)
+            || self.lcdc & 0x01 == 0
+            || !self.window_y_triggered
+        {
             return false;
         }
 
@@ -614,6 +639,7 @@ impl Ppu {
                     self.wx == WINDOW_X_OFFSET
                 } else {
                     self.window_x_match
+                        || (self.window_disabled_at_pixel && self.previous_window_x_match)
                 }
         }
     }
@@ -771,10 +797,17 @@ impl Ppu {
         }
     }
 
-    pub(crate) fn begin_obj_disable(&mut self) {
-        // The X-match gate releases the pixel clock ahead of the LCDC latch.
-        // The output mixer still samples the preceding OBJ enable on this dot.
-        self.obj_disable_strobe = true;
+    pub(crate) fn begin_lcdc_write(&mut self, value: u8) {
+        // The OBJ X-match gate can release the pixel clock before the
+        // register write reaches the output mixer.
+        self.obj_disable_strobe = value & 2 == 0;
+        // CPU B can complete a captured WX match on the leading edge of
+        // a window restore. The blob completes it on the register strobe.
+        self.window_restore_strobe = self.display == DmgDisplay::CpuB
+            && value & 0x20 != 0
+            && self.lcdc & 0x20 == 0
+            && self.window_x_match
+            && self.window_disabled_at_pixel;
     }
 
     pub fn write_register(&mut self, address: u16, value: u8) -> bool {
@@ -796,6 +829,7 @@ impl Ppu {
                     }
                 }
                 self.obj_disable_strobe = false;
+                self.window_restore_strobe = false;
                 self.lcdc = value;
 
                 if !self.lcd_enabled() {
@@ -1370,7 +1404,6 @@ mod tests {
 
     #[test]
     fn clearing_window_enable_finishes_queued_window_pixels() {
-        let mut ppu = Ppu::new();
         let mut vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1385,27 +1418,44 @@ mod tests {
         }
         vram[0x1806..0x1820].fill(2);
         vram[0x1C00..].fill(1);
-        ppu.write_register(0xFF47, 0xE4);
-        ppu.write_register(0xFF4B, 47);
-        ppu.write_register(0xFF40, 0xF1);
 
-        let mut disabled = false;
-        let mut reenabled = false;
-        for _ in 0..452 {
-            ppu.tick(&vram, &oam);
-            if !disabled && ppu.framebuffer()[40] == 3 {
-                ppu.write_register(0xFF40, 0xD1);
-                disabled = true;
+        for (after_map_read, window_end) in [(false, 48), (true, 56)] {
+            // Both runs issue the disable with window pixels still queued.
+            let mut line = Ppu::new();
+            line.write_register(0xFF47, 0xE4);
+            line.write_register(0xFF4B, 47);
+            line.write_register(0xFF40, 0xF1);
+            let mut disabled = false;
+            let mut reenabled = false;
+            for _ in 0..452 {
+                line.tick(&vram, &oam);
+                if !disabled
+                    && line.fetching_window
+                    && line.fetcher_x == 1
+                    && line.fetcher_step == FetcherStep::Tile
+                    && line.fetcher_ticks == u8::from(after_map_read)
+                {
+                    line.write_register(0xFF40, 0xD1);
+                    disabled = true;
+                }
+                if disabled && !reenabled && line.framebuffer()[window_end] == 2 {
+                    line.write_register(0xFF40, 0xF1);
+                    reenabled = true;
+                }
             }
-            if disabled && !reenabled && ppu.framebuffer()[48] == 2 {
-                ppu.write_register(0xFF40, 0xF1);
-                reenabled = true;
-            }
+            assert!(disabled && reenabled);
+            assert_eq!(line.framebuffer()[..40], [1; 40]);
+            assert!(
+                line.framebuffer()[40..window_end]
+                    .iter()
+                    .all(|&shade| shade == 3)
+            );
+            assert!(
+                line.framebuffer()[window_end..160]
+                    .iter()
+                    .all(|&shade| shade == 2)
+            );
         }
-
-        assert_eq!(ppu.framebuffer()[..40], [1; 40]);
-        assert_eq!(ppu.framebuffer()[40..48], [3; 8]);
-        assert_eq!(ppu.framebuffer()[48..160], [2; 112]);
     }
 
     #[test]

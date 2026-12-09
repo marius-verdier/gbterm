@@ -123,8 +123,8 @@ impl Bus {
         bus
     }
 
-    pub(crate) fn begin_obj_disable(&mut self) {
-        self.ppu.begin_obj_disable();
+    pub(crate) fn begin_lcdc_write(&mut self, value: u8) {
+        self.ppu.begin_lcdc_write(value);
     }
 
     fn load_boot_logo(&mut self, revision: DmgRevision) {
