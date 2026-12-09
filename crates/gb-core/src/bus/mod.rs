@@ -123,6 +123,10 @@ impl Bus {
         bus
     }
 
+    pub(crate) fn begin_obj_disable(&mut self) {
+        self.ppu.begin_obj_disable();
+    }
+
     fn load_boot_logo(&mut self, revision: DmgRevision) {
         // Each header nibble encodes four pixels. The boot ROM doubles them
         // horizontally and vertically in the low bitplane of tiles 1–24.

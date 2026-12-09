@@ -109,14 +109,13 @@ pub struct Ppu {
     line_sprites: Vec<Sprite>,
     next_sprite_index: usize,
 
+    obj_disable_strobe: bool,
     obj_fetch_active: bool,
     obj_fetch_ticks: u8,
     active_sprite: Option<Sprite>,
 
     obj_fifo: VecDeque<Option<ObjPixel>>,
 
-    obj_fetched_tile: u8,
-    obj_fetched_row: usize,
     obj_fetched_low: u8,
     obj_fetched_high: u8,
 
@@ -186,14 +185,13 @@ impl Ppu {
             line_sprites: Vec::with_capacity(10),
             next_sprite_index: 0,
 
+            obj_disable_strobe: false,
             obj_fetch_active: false,
             obj_fetch_ticks: 0,
             active_sprite: None,
 
             obj_fifo: VecDeque::with_capacity(8),
 
-            obj_fetched_tile: 0,
-            obj_fetched_row: 0,
             obj_fetched_low: 0,
             obj_fetched_high: 0,
 
@@ -254,8 +252,6 @@ impl Ppu {
         self.active_sprite = None;
         self.obj_fifo.clear();
 
-        self.obj_fetched_tile = 0;
-        self.obj_fetched_row = 0;
         self.obj_fetched_low = 0;
         self.obj_fetched_high = 0;
 
@@ -355,12 +351,12 @@ impl Ppu {
         }
     }
 
-    fn should_start_obj_fetch(&self) -> bool {
+    fn should_start_obj_fetch(&mut self) -> bool {
         if self.obj_fetch_active {
             return false;
         }
 
-        if self.lcdc & 0x02 == 0 {
+        if self.lcdc & 0x02 == 0 || self.obj_disable_strobe {
             return false;
         }
 
@@ -368,16 +364,21 @@ impl Ppu {
             return false;
         }
 
-        let Some(sprite) = self.line_sprites.get(self.next_sprite_index) else {
-            return false;
-        };
-
         let beam_x = if self.startup_ticks < BG_STARTUP_DOTS {
             self.startup_ticks.saturating_sub(BG_STARTUP_DOTS - 8)
         } else {
             self.pixel_x + 8
         };
-        sprite.x <= beam_x
+        while self
+            .line_sprites
+            .get(self.next_sprite_index)
+            .is_some_and(|sprite| sprite.x < beam_x)
+        {
+            self.next_sprite_index += 1;
+        }
+        self.line_sprites
+            .get(self.next_sprite_index)
+            .is_some_and(|sprite| sprite.x == beam_x)
     }
 
     fn start_obj_fetch(&mut self) {
@@ -387,8 +388,6 @@ impl Ppu {
         self.active_sprite = Some(sprite);
         self.obj_fetch_active = true;
         self.obj_fetch_ticks = 0;
-        // self.fetcher_step = FetcherStep::Tile;
-        // self.fetcher_ticks = 0;
     }
 
     fn tick_obj_fetch(&mut self, vram: &[u8; 0x2000]) {
@@ -402,26 +401,14 @@ impl Ppu {
         self.obj_fetch_ticks += 1;
 
         match self.obj_fetch_ticks {
-            2 => {
-                let sprite = self.active_sprite.expect("Missing active OBJ");
-                let (tile, row) = self.obj_tile_and_row(sprite);
-                self.obj_fetched_tile = tile;
-                self.obj_fetched_row = row;
-            }
-            4 => {
-                let offset = self.obj_fetched_tile as usize * 16 + self.obj_fetched_row * 2;
-                self.obj_fetched_low = vram[offset];
-            }
-            6 => {
-                let offset = self.obj_fetched_tile as usize * 16 + self.obj_fetched_row * 2;
-                self.obj_fetched_high = vram[offset + 1];
-
+            5 => self.obj_fetched_low = vram[self.obj_plane_address()],
+            7 => {
+                // The high byte arrives as the pixel clock resumes.
+                self.obj_fetched_high = vram[self.obj_plane_address() + 1];
                 self.merge_active_sprite_into_fifo();
                 self.obj_fetch_active = false;
-                self.obj_fetch_ticks = 0;
                 self.active_sprite = None;
             }
-
             _ => {}
         }
     }
@@ -536,7 +523,9 @@ impl Ppu {
     fn tick_bg_pipeline(&mut self, vram: &[u8; 0x2000]) -> Option<(u8, u8, Option<ObjPixel>)> {
         if self.obj_fetch_active {
             self.tick_obj_fetch(vram);
-            return None;
+            if self.obj_fetch_active && self.lcdc & 2 != 0 && !self.obj_disable_strobe {
+                return None;
+            }
         }
 
         if self.should_start_obj_fetch() {
@@ -782,6 +771,12 @@ impl Ppu {
         }
     }
 
+    pub(crate) fn begin_obj_disable(&mut self) {
+        // The X-match gate releases the pixel clock ahead of the LCDC latch.
+        // The output mixer still samples the preceding OBJ enable on this dot.
+        self.obj_disable_strobe = true;
+    }
+
     pub fn write_register(&mut self, address: u16, value: u8) -> bool {
         match address {
             0xFF40 => {
@@ -793,10 +788,14 @@ impl Ppu {
                 if let Some(pixel) = &mut self.lcd_pixel {
                     // Before column zero the LCD has yet to sample this line.
                     // CPU B also passes a rising BG enable to the pending column.
+                    if pixel.x == 0 && value & 2 == 0 {
+                        pixel.obj = None;
+                    }
                     if pixel.x == 0 || (self.display == DmgDisplay::CpuB && value & 1 != 0) {
                         pixel.bg_enabled = value & 1 != 0;
                     }
                 }
+                self.obj_disable_strobe = false;
                 self.lcdc = value;
 
                 if !self.lcd_enabled() {
@@ -871,7 +870,7 @@ impl Ppu {
                 self.lcd_pixel = Some(LcdPixel {
                     x,
                     bg_color: color_id,
-                    obj: obj_pixel,
+                    obj: obj_pixel.filter(|_| self.lcdc & 2 != 0),
                     bg_enabled: self.lcdc & 1 != 0,
                     overlap_palette: None,
                 });
@@ -1070,7 +1069,8 @@ impl Ppu {
         self.next_sprite_index = 0;
     }
 
-    fn obj_tile_and_row(&self, sprite: Sprite) -> (u8, usize) {
+    fn obj_plane_address(&self) -> usize {
+        let sprite = self.active_sprite.expect("OBJ fetch without active sprite");
         let sprite_y = sprite.y as i16 - 16;
         let height = self.sprite_height();
 
@@ -1088,7 +1088,7 @@ impl Ppu {
             sprite.tile
         };
 
-        (tile_id, (row % 8) as usize)
+        usize::from(tile_id) * 16 + (row & 7) as usize * 2
     }
 
     fn merge_active_sprite_into_fifo(&mut self) {

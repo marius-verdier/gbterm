@@ -84,6 +84,9 @@ impl Cpu {
             // CUPA opens the PPU register latches at T3. Pixel output can
             // sample this write between the shifter and the LCD.
             self.tcycle(bus);
+            if live_lcdc_write && value & 2 == 0 {
+                bus.begin_obj_disable();
+            }
             self.tcycle(bus);
             bus.cpu_write8(address, value);
             self.tcycle(bus);
