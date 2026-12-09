@@ -7,6 +7,8 @@ use std::process::ExitCode;
 use gb_core::cartridge::Cartridge;
 use gb_core::gameboy::GameBoy;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod audio;
 #[cfg(unix)]
 mod battery_save;
 #[cfg(unix)]
@@ -43,14 +45,15 @@ fn save_framebuffer(
 }
 
 const DEFAULT_ROM_PATH: &str = "./rom/pokemon_red.gb";
-const USAGE: &str = "Usage: gbterm [--headless] [rom.gb]\n\
+const USAGE: &str = "Usage: gbterm [--headless | --mute] [rom.gb]\n\
     Play a Game Boy ROM in a terminal with Kitty keyboard enhancement.\n\
     The ROM path defaults to ./rom/pokemon_red.gb.\n\
+    --mute plays silently using the normal game speed.\n\
     --headless exports four PGM frames to output/frames.\n";
 
 enum Command {
     Help,
-    Play(PathBuf),
+    Play(PathBuf, bool),
     Headless(PathBuf),
 }
 
@@ -58,13 +61,15 @@ impl Command {
     fn parse() -> io::Result<Self> {
         let mut args = env::args_os().skip(1);
         let Some(first) = args.next() else {
-            return Ok(Self::Play(DEFAULT_ROM_PATH.into()));
+            return Ok(Self::Play(DEFAULT_ROM_PATH.into(), false));
         };
         let mut headless = false;
+        let mut mute = false;
         let rom = match first.to_str() {
             Some("-h" | "--help") if args.len() == 0 => return Ok(Self::Help),
-            Some("--headless") => {
-                headless = true;
+            Some("--headless" | "--mute") => {
+                headless = first == "--headless";
+                mute = first == "--mute";
                 match args.next() {
                     Some(arg) if arg == "--" => args.next(),
                     Some(arg) if !arg.as_encoded_bytes().starts_with(b"-") => Some(arg),
@@ -79,7 +84,7 @@ impl Command {
 
         match rom.filter(|_| args.len() == 0).map(PathBuf::from) {
             Some(path) if headless => Ok(Self::Headless(path)),
-            Some(path) => Ok(Self::Play(path)),
+            Some(path) => Ok(Self::Play(path, mute)),
             None => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 USAGE.trim_end(),
@@ -141,16 +146,16 @@ fn run_headless(rom_path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn run_interactive(rom_path: &Path) -> io::Result<()> {
+fn run_interactive(rom_path: &Path, mute: bool) -> io::Result<()> {
     let (mut game, _) = load_game(rom_path)?;
     let save_path = battery_save::path_for(rom_path);
     battery_save::load(&mut game, rom_path, &save_path)?;
-    terminal::play(&mut game)?;
+    terminal::play(&mut game, mute)?;
     battery_save::write(&game, rom_path, &save_path)
 }
 
 #[cfg(not(unix))]
-fn run_interactive(_: &Path) -> io::Result<()> {
+fn run_interactive(_: &Path, _: bool) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "play requires a supported Unix terminal. Use --headless to export PGM frames.",
@@ -163,7 +168,7 @@ fn run() -> io::Result<()> {
             print!("{USAGE}");
             Ok(())
         }
-        Command::Play(path) => run_interactive(&path),
+        Command::Play(path, mute) => run_interactive(&path, mute),
         Command::Headless(path) => run_headless(&path),
     }
 }
