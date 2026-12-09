@@ -8,7 +8,7 @@ use crate::{
     cartridge::Cartridge,
     gameboy::DmgRevision,
     joypad::{Button, Joypad},
-    ppu::Ppu,
+    ppu::{DmgDisplay, Ppu},
     serial::Serial,
     timer::Timer,
 };
@@ -102,7 +102,11 @@ impl Bus {
         }
     }
 
-    pub(crate) fn after_boot(cartridge: Cartridge, revision: DmgRevision) -> Self {
+    pub(crate) fn after_boot(
+        cartridge: Cartridge,
+        revision: DmgRevision,
+        display: DmgDisplay,
+    ) -> Self {
         let mut bus = Self::new(cartridge);
         let (divider, serial_clock, ly, dot) = match revision {
             DmgRevision::Dmg0 => (0x182C, 0x02C, 145, 200),
@@ -111,11 +115,45 @@ impl Bus {
         bus.timer = Timer::from_divider(divider);
         bus.serial = Serial::with_clock_phase(serial_clock);
         bus.apu = Apu::after_boot();
-        bus.ppu = Ppu::after_boot(ly, dot);
+        bus.ppu = Ppu::after_boot(ly, dot, display);
+        bus.load_boot_logo(revision);
         bus.joypad.write(0);
         bus.dma = 0xFF;
         bus.interrupt_flag = 1;
         bus
+    }
+
+    pub(crate) fn begin_lcdc_write(&mut self, value: u8) {
+        self.ppu.begin_lcdc_write(value);
+    }
+
+    fn load_boot_logo(&mut self, revision: DmgRevision) {
+        // Each header nibble encodes four pixels. The boot ROM doubles them
+        // horizontally and vertically in the low bitplane of tiles 1–24.
+        let mut offset = 0x10;
+        for address in 0x104..=0x133 {
+            let byte = self.read8(address);
+            for nibble in [byte >> 4, byte & 0x0F] {
+                let mut row = 0;
+                for bit in (0..4).rev() {
+                    row = (row << 2) | (3 * ((nibble >> bit) & 1));
+                }
+                self.vram[offset] = row;
+                self.vram[offset + 2] = row;
+                offset += 4;
+            }
+        }
+
+        for tile in 0..24 {
+            self.vram[0x1904 + (tile / 12) * 32 + tile % 12] = tile as u8 + 1;
+        }
+        if revision == DmgRevision::DmgAbc {
+            let trademark = [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C];
+            for (row, bits) in trademark.into_iter().enumerate() {
+                self.vram[0x190 + row * 2] = bits;
+            }
+            self.vram[0x1910] = 25;
+        }
     }
 
     fn start_dma(&mut self, value: u8) {
@@ -421,6 +459,22 @@ impl Bus {
         self.write8(address, value)
     }
 
+    #[cfg(feature = "scanline-trace")]
+    pub fn start_scanline_trace(&mut self, ly: u8) {
+        self.ppu.start_scanline_trace(ly);
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub fn scanline_trace(&self) -> &[crate::ppu::scanline_trace::ScanlineSample] {
+        self.ppu.scanline_trace()
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn trace_stat_vector(&mut self) {
+        self.ppu
+            .record_scanline_event(crate::ppu::scanline_trace::ScanlineEvent::StatVector);
+    }
+
     // DEBUG PPU
 
     pub fn debug_ppu_registers(&self) -> (u8, u8, u8, u8, u8, u8) {
@@ -443,6 +497,21 @@ impl Bus {
 mod tests {
     use super::test_utils::make_test_bus;
     use super::*;
+
+    #[test]
+    fn cartridge_entry_preserves_the_boot_logo_in_vram() {
+        for revision in [DmgRevision::Dmg0, DmgRevision::DmgAbc] {
+            let mut rom = crate::cartridge::test_utils::make_test_rom();
+            rom[0x104] = 0xCE;
+            let bus = Bus::after_boot(Cartridge::new(rom).unwrap(), revision, DmgDisplay::CpuB);
+            assert_eq!(&bus.vram[0x10..0x18], &[0xF0, 0, 0xF0, 0, 0xFC, 0, 0xFC, 0]);
+            assert_eq!(bus.read8(0x9904), 1);
+            assert_eq!(bus.read8(0x992F), 24);
+            let later_dmg = revision == DmgRevision::DmgAbc;
+            assert_eq!(bus.read8(0x9910), if later_dmg { 25 } else { 0 });
+            assert_eq!(bus.read8(0x8190), if later_dmg { 0x3C } else { 0 });
+        }
+    }
 
     #[test]
     fn read_is_well_directed_to_components() {
@@ -713,15 +782,33 @@ mod tests {
     }
 
     #[test]
-    fn ppu_vblank_requests_interrupt() {
+    fn ly_reaches_144_two_dots_before_the_vblank_interrupt() {
         let mut bus = make_test_bus();
-
         bus.write8(0xFF40, 0x80);
 
         for _ in 0..(456 * 144) {
             bus.tick();
+            assert_eq!(bus.read8(0xFF0F) & 1, 0);
+            if bus.read8(0xFF44) == 144 {
+                break;
+            }
         }
 
-        assert_ne!(bus.read8(0xFF0F) & 0x01, 0);
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF41) & 3, 0);
+
+        bus.tick();
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF41) & 3, 0);
+        assert_eq!(bus.read8(0xFF0F) & 1, 0);
+
+        bus.tick();
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF41) & 3, 1);
+        assert_eq!(bus.read8(0xFF0F) & 1, 1);
+
+        bus.write8(0xFF0F, 0);
+        bus.tick();
+        assert_eq!(bus.read8(0xFF0F) & 1, 0);
     }
 }

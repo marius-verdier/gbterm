@@ -79,21 +79,19 @@ impl Cpu {
             self.tcycle(bus);
             return;
         }
-        if address == 0xFF40 {
-            let old = bus.read8(address);
-            if old & value & 0x80 != 0 {
-                self.tcycle(bus);
-                // The DMG's display samples a rising BG enable a T-cycle
-                // before the full LCDC write takes effect.
-                if (value & !old) & 1 != 0 {
-                    bus.cpu_write8(address, old | 1);
-                }
-                self.tcycle(bus);
-                bus.cpu_write8(address, value);
-                self.tcycle(bus);
-                self.tcycle(bus);
-                return;
+        let live_lcdc_write = address == 0xFF40 && bus.read8(address) & value & 0x80 != 0;
+        if live_lcdc_write || matches!(address, 0xFF42 | 0xFF43 | 0xFF47..=0xFF4B) {
+            // CUPA opens the PPU register latches at T3. Pixel output can
+            // sample this write between the shifter and the LCD.
+            self.tcycle(bus);
+            if live_lcdc_write {
+                bus.begin_lcdc_write(value);
             }
+            self.tcycle(bus);
+            bus.cpu_write8(address, value);
+            self.tcycle(bus);
+            self.tcycle(bus);
+            return;
         }
         self.mcycle(bus);
         bus.cpu_write8(address, value);
@@ -126,12 +124,13 @@ impl Cpu {
         (high as u16) << 8 | low as u16
     }
 
-    fn service_interrupt(&mut self, bus: &mut Bus) -> u8 {
+    fn finish_interrupt_entry(&mut self, bus: &mut Bus) -> u8 {
+        debug_assert_eq!(self.cycles_this_step, 4);
         self.ime = false;
         self.halted = false;
         self.ime_enable_delay = 0;
 
-        self.mcycle(bus);
+        // The caller has already spent the first M-cycle on an opcode fetch.
         self.mcycle(bus);
 
         let [high, low] = self.registers.pc.to_be_bytes();
@@ -152,6 +151,11 @@ impl Cpu {
         self.mcycle(bus);
 
         self.registers.pc = vector;
+
+        #[cfg(feature = "scanline-trace")]
+        if vector == crate::bus::Interrupt::LcdStat.vector() {
+            bus.trace_stat_vector();
+        }
 
         20
     }
@@ -828,40 +832,27 @@ impl Cpu {
 
     pub(crate) fn step_with_opcode(&mut self, bus: &mut Bus) -> (u8, Option<u8>) {
         self.cycles_this_step = 0;
-        let pending = bus.next_pending_interrupt();
-
-        if pending.is_some() {
-            if self.ime {
-                let cycles = self.service_interrupt(bus);
-                self.complete_cycles(bus, cycles);
-
-                return (cycles, None);
+        if self.halted || self.stopped {
+            if bus.next_pending_interrupt().is_none() {
+                self.mcycle(bus);
+                return (4, None);
             }
-
-            if self.halted {
-                self.halted = false;
-            }
-        }
-
-        if self.halted {
-            let cycles = 4;
-            self.complete_cycles(bus, cycles);
-
-            return (cycles, None);
-        }
-
-        if self.stopped {
-            if pending.is_none() {
-                let cycles = 4;
-                self.complete_cycles(bus, cycles);
-
-                return (cycles, None);
-            }
-
+            self.halted = false;
             self.stopped = false;
         }
 
-        let opcode = self.fetch_byte(bus);
+        // IF & IE are transparent during T1/T2 of an opcode fetch. An IRQ
+        // sampled here consumes the fetch as the first interrupt M-cycle.
+        self.tcycle(bus);
+        self.tcycle(bus);
+        let fetch_interrupted = self.ime && bus.next_pending_interrupt().is_some();
+        self.tcycle(bus);
+        self.tcycle(bus);
+        if fetch_interrupted {
+            let cycles = self.finish_interrupt_entry(bus);
+            return (cycles, None);
+        }
+        let opcode = self.read_pc_and_advance(bus);
 
         let cycles = match opcode {
             0x00 => 4, // NOP
@@ -1661,9 +1652,12 @@ impl Cpu {
     }
 
     fn fetch_byte(&mut self, bus: &mut Bus) -> u8 {
-        let address = self.registers.pc;
         self.mcycle(bus);
-        let read_opcode = bus.cpu_read8(address);
+        self.read_pc_and_advance(bus)
+    }
+
+    fn read_pc_and_advance(&mut self, bus: &Bus) -> u8 {
+        let read_opcode = bus.cpu_read8(self.registers.pc);
 
         if self.halt_bug {
             self.halt_bug = false;
@@ -1874,7 +1868,8 @@ mod tests {
         bus.request_interrupt(Interrupt::Timer);
         bus.enable_interrupt(Interrupt::Timer);
 
-        let cycles = cpu.service_interrupt(&mut bus);
+        let cycles = cpu.step(&mut bus);
+        assert_eq!(cpu.cycles_this_step, cycles);
 
         assert_eq!(cpu.registers.pc, 0x0050);
         assert_eq!(cpu.registers.sp, 0xFFFC);
@@ -1883,6 +1878,41 @@ mod tests {
 
         assert!(!cpu.ime);
         assert_eq!(cycles, 20);
+    }
+
+    #[test]
+    fn stat_request_during_opcode_fetch_uses_the_t2_sample() {
+        for irq_dot in 1..=4 {
+            let mut cpu = Cpu::new_dmg();
+            let mut bus = make_test_bus();
+            cpu.ime = true;
+            cpu.registers.pc = 0xC000;
+            bus.write8(0xC000, 0x3C); // INC A
+            bus.write8(0xFF40, 0);
+            bus.write8(0xFF40, 0x80);
+            bus.write8(0xFF41, 0x20);
+            bus.write8(0xFFFF, 0x02);
+            bus.write8(0xFF0F, 0);
+            // On the shortened LCD-on line the line-end pulse is at dot 450.
+            for _ in 0..450 - irq_dot {
+                bus.tick();
+            }
+
+            let before = cpu.registers.a;
+            let result = cpu.step_with_opcode(&mut bus);
+            if irq_dot <= 2 {
+                assert_eq!(result, (20, None));
+                assert_eq!(cpu.registers.a, before);
+                assert_eq!(cpu.registers.pc, 0x48);
+                assert_eq!(bus.read8(0xFFFC), 0);
+            } else {
+                assert_eq!(result, (4, Some(0x3C)));
+                assert_eq!(cpu.registers.a, before.wrapping_add(1));
+                assert_eq!(cpu.step_with_opcode(&mut bus), (20, None));
+                assert_eq!(bus.read8(0xFFFC), 1);
+            }
+            assert_eq!(bus.read8(0xFFFD), 0xC0);
+        }
     }
 
     #[test]

@@ -7,8 +7,14 @@ use std::collections::VecDeque;
 mod obj_pixel;
 mod sprite;
 
+#[cfg(feature = "scanline-trace")]
+pub mod scanline_trace;
+#[cfg(feature = "scanline-trace")]
+use scanline_trace::{ScanlineEvent, ScanlineSample, ScanlineTrace};
+
 const BG_STARTUP_DOTS: u8 = 12;
 const WINDOW_X_OFFSET: u8 = 7;
+const LINE_END_LEAD: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FetcherStep {
@@ -34,6 +40,22 @@ pub struct PpuTickResult {
     pub render_scanline: bool,
 }
 
+/// Observable LCD output timing on the two DMGs photographed by Mealybug.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DmgDisplay {
+    #[default]
+    CpuB,
+    Blob,
+}
+
+struct LcdPixel {
+    x: u8,
+    bg_color: u8,
+    obj: Option<ObjPixel>,
+    bg_enabled: bool,
+    overlap_palette: Option<u8>,
+}
+
 pub struct Ppu {
     lcdc: u8,
     stat: u8,
@@ -54,6 +76,15 @@ pub struct Ppu {
     dot: u16,
     stat_irq_line: bool,
 
+    display: DmgDisplay,
+    lcd_pixel: Option<LcdPixel>,
+    bgp_written: bool,
+    emitted_since_bgp_write: bool,
+    window_x_match: bool,
+    previous_window_x_match: bool,
+    window_disabled_at_pixel: bool,
+    window_restore_strobe: bool,
+    window_startup_wait: u8,
     framebuffer: [u8; 160 * 144],
     window_line: u8,
     window_y_triggered: bool,
@@ -68,28 +99,27 @@ pub struct Ppu {
     fetched_low: u8,
     fetched_high: u8,
 
+    startup_bg_phase: Option<u8>,
     fetcher_first_pass: bool,
     pixel_x: u8,
     startup_ticks: u8,
     pixels_to_discard: u8,
+    fine_scroll_counter: Option<u8>,
 
     fetching_window: bool,
 
     mode3_finished: bool,
 
-    bg_line_color_ids: [u8; 160],
-
     line_sprites: Vec<Sprite>,
     next_sprite_index: usize,
 
+    obj_disable_strobe: bool,
     obj_fetch_active: bool,
     obj_fetch_ticks: u8,
     active_sprite: Option<Sprite>,
 
     obj_fifo: VecDeque<Option<ObjPixel>>,
 
-    obj_fetched_tile: u8,
-    obj_fetched_row: usize,
     obj_fetched_low: u8,
     obj_fetched_high: u8,
 
@@ -100,6 +130,8 @@ pub struct Ppu {
     stat_visible_mode: PpuMode,
     ly_coincidence: bool,
     first_line_after_lcd_enable: bool,
+    #[cfg(feature = "scanline-trace")]
+    scanline_trace: Option<ScanlineTrace>,
 }
 
 impl Ppu {
@@ -124,6 +156,15 @@ impl Ppu {
             dot: 0,
             stat_irq_line: false,
 
+            display: DmgDisplay::default(),
+            lcd_pixel: None,
+            bgp_written: false,
+            emitted_since_bgp_write: false,
+            window_x_match: false,
+            previous_window_x_match: false,
+            window_disabled_at_pixel: false,
+            window_restore_strobe: false,
+            window_startup_wait: 0,
             framebuffer: [0; 160 * 144],
             window_line: 0,
             window_y_triggered: false,
@@ -138,28 +179,27 @@ impl Ppu {
             fetched_low: 0,
             fetched_high: 0,
 
+            startup_bg_phase: None,
             fetcher_first_pass: true,
             pixel_x: 0,
             startup_ticks: 0,
             pixels_to_discard: 0,
+            fine_scroll_counter: None,
 
             fetching_window: false,
 
             mode3_finished: false,
 
-            bg_line_color_ids: [0; 160],
-
             line_sprites: Vec::with_capacity(10),
             next_sprite_index: 0,
 
+            obj_disable_strobe: false,
             obj_fetch_active: false,
             obj_fetch_ticks: 0,
             active_sprite: None,
 
             obj_fifo: VecDeque::with_capacity(8),
 
-            obj_fetched_tile: 0,
-            obj_fetched_row: 0,
             obj_fetched_low: 0,
             obj_fetched_high: 0,
 
@@ -171,11 +211,14 @@ impl Ppu {
             stat_visible_mode: PpuMode::HBlank,
             ly_coincidence: true,
             first_line_after_lcd_enable: false,
+            #[cfg(feature = "scanline-trace")]
+            scanline_trace: None,
         }
     }
 
-    pub(crate) fn after_boot(ly: u8, dot: u16) -> Self {
+    pub(crate) fn after_boot(ly: u8, dot: u16, display: DmgDisplay) -> Self {
         let mut ppu = Self::new();
+        ppu.display = display;
         ppu.lcdc = 0x91;
         ppu.bgp = 0xFC;
         ppu.obp0 = 0xFF;
@@ -198,16 +241,20 @@ impl Ppu {
         self.fetched_low = 0;
         self.fetched_high = 0;
 
+        self.startup_bg_phase = Some(0);
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
+        self.window_x_match = false;
+        self.previous_window_x_match = false;
+        self.window_disabled_at_pixel = false;
+        self.window_startup_wait = 0;
         self.startup_ticks = 0;
-        self.pixels_to_discard = self.scx & 0x07;
+        self.pixels_to_discard = 0;
+        self.fine_scroll_counter = Some(0);
 
         self.fetching_window = false;
         self.mode3_finished = false;
-        if self.ly == self.wy {
-            self.window_y_triggered = true;
-        }
+        self.sample_window_y();
 
         self.next_sprite_index = 0;
 
@@ -216,8 +263,6 @@ impl Ppu {
         self.active_sprite = None;
         self.obj_fifo.clear();
 
-        self.obj_fetched_tile = 0;
-        self.obj_fetched_row = 0;
         self.obj_fetched_low = 0;
         self.obj_fetched_high = 0;
 
@@ -229,11 +274,25 @@ impl Ppu {
     fn update_ly_coincidence(&mut self) {
         if self.lcd_enabled() {
             let line_transition = self.dot == 0 && (1..144).contains(&self.ly);
-            self.ly_coincidence = !line_transition && self.read_ly() == self.lyc;
+            self.ly_coincidence = !line_transition && self.ly_for_coincidence() == self.lyc;
         }
     }
 
+    fn visible_line_ending(&self) -> bool {
+        self.ly < 144 && self.dot >= self.scanline_length() - LINE_END_LEAD
+    }
+
     fn read_ly(&self) -> u8 {
+        // The line-end pulse advances LY and drives the Mode 2 STAT source.
+        // The PPU enters the next mode half an M-cycle later.
+        if self.visible_line_ending() {
+            self.ly + 1
+        } else {
+            self.ly_for_coincidence()
+        }
+    }
+
+    fn ly_for_coincidence(&self) -> u8 {
         // LY becomes zero early on the last line of VBlank.
         if self.ly == 153 && self.dot >= 4 {
             0
@@ -281,6 +340,9 @@ impl Ppu {
         debug_assert!(self.dot < 80);
 
         if self.dot == 0 {
+            self.bgp_written = false;
+            self.emitted_since_bgp_write = false;
+
             self.line_sprites.clear();
         }
 
@@ -300,12 +362,12 @@ impl Ppu {
         }
     }
 
-    fn should_start_obj_fetch(&self) -> bool {
+    fn should_start_obj_fetch(&mut self) -> bool {
         if self.obj_fetch_active {
             return false;
         }
 
-        if self.lcdc & 0x02 == 0 {
+        if self.lcdc & 0x02 == 0 || self.obj_disable_strobe {
             return false;
         }
 
@@ -313,11 +375,21 @@ impl Ppu {
             return false;
         }
 
-        let Some(sprite) = self.line_sprites.get(self.next_sprite_index) else {
-            return false;
+        let beam_x = if self.startup_ticks < BG_STARTUP_DOTS {
+            self.startup_ticks.saturating_sub(BG_STARTUP_DOTS - 8)
+        } else {
+            self.pixel_x + 8
         };
-
-        sprite.x as u16 <= self.pixel_x as u16 + 8
+        while self
+            .line_sprites
+            .get(self.next_sprite_index)
+            .is_some_and(|sprite| sprite.x < beam_x)
+        {
+            self.next_sprite_index += 1;
+        }
+        self.line_sprites
+            .get(self.next_sprite_index)
+            .is_some_and(|sprite| sprite.x == beam_x)
     }
 
     fn start_obj_fetch(&mut self) {
@@ -327,12 +399,20 @@ impl Ppu {
         self.active_sprite = Some(sprite);
         self.obj_fetch_active = true;
         self.obj_fetch_ticks = 0;
-        // self.fetcher_step = FetcherStep::Tile;
-        // self.fetcher_ticks = 0;
     }
 
     fn tick_obj_fetch(&mut self, vram: &[u8; 0x2000]) {
         debug_assert!(self.obj_fetch_active);
+
+        // While the sprite waits for the VRAM bus the BG fetcher completes
+        // its current tile. The sprite takes the bus after its trigger dot.
+        if self.startup_ticks == BG_STARTUP_DOTS
+            && (self.obj_fetch_wait > 0 || self.obj_fetch_ticks == 0)
+            && self.lcdc & 2 != 0
+            && !self.obj_disable_strobe
+        {
+            self.tick_bg_fetcher(vram);
+        }
 
         if self.obj_fetch_wait > 0 {
             self.obj_fetch_wait -= 1;
@@ -342,26 +422,14 @@ impl Ppu {
         self.obj_fetch_ticks += 1;
 
         match self.obj_fetch_ticks {
-            2 => {
-                let sprite = self.active_sprite.expect("Missing active OBJ");
-                let (tile, row) = self.obj_tile_and_row(sprite);
-                self.obj_fetched_tile = tile;
-                self.obj_fetched_row = row;
-            }
-            4 => {
-                let offset = self.obj_fetched_tile as usize * 16 + self.obj_fetched_row * 2;
-                self.obj_fetched_low = vram[offset];
-            }
-            6 => {
-                let offset = self.obj_fetched_tile as usize * 16 + self.obj_fetched_row * 2;
-                self.obj_fetched_high = vram[offset + 1];
-
+            5 => self.obj_fetched_low = vram[self.obj_plane_address()],
+            7 => {
+                // The high byte arrives as the pixel clock resumes.
+                self.obj_fetched_high = vram[self.obj_plane_address() + 1];
                 self.merge_active_sprite_into_fifo();
                 self.obj_fetch_active = false;
-                self.obj_fetch_ticks = 0;
                 self.active_sprite = None;
             }
-
             _ => {}
         }
     }
@@ -396,6 +464,21 @@ impl Ppu {
         self.tile_data_offset(self.fetched_tile) + row * 2
     }
 
+    fn tick_startup_bg_read(&mut self, vram: &[u8; 0x2000]) {
+        let Some(phase) = self.startup_bg_phase else {
+            return;
+        };
+        // During the eight hidden pixel clocks the VRAM bus fetches the
+        // first visible tile independently of the sprite-gated shifter.
+        match phase {
+            4 => self.fetched_tile = self.fetch_tile_id(vram),
+            6 => self.fetched_low = vram[self.fetch_tile_row_offset()],
+            8 => self.fetched_high = vram[self.fetch_tile_row_offset() + 1],
+            _ => {}
+        }
+        self.startup_bg_phase = Some(phase.saturating_add(1));
+    }
+
     fn tick_bg_fetcher(&mut self, vram: &[u8; 0x2000]) {
         if self.fetcher_step == FetcherStep::Push {
             // BG pixels are pushed only when the FIFO is empty.
@@ -410,6 +493,12 @@ impl Ppu {
                     self.bg_fifo.push_back(color_id);
                 }
 
+                if self.fetcher_x != 0 && self.fine_scroll_counter.is_some() {
+                    // A live SCX change can skip the match. Reload the fine
+                    // counter on the next tile boundary.
+                    self.fine_scroll_counter = Some(0);
+                }
+                self.startup_bg_phase = None;
                 self.fetcher_x = self.fetcher_x.wrapping_add(1);
 
                 self.fetcher_step = FetcherStep::Tile;
@@ -418,48 +507,45 @@ impl Ppu {
             return;
         }
 
-        if self.fetching_window
+        let leaving_window = self.fetching_window
             && self.lcdc & 0x20 == 0
-            && self.fetcher_step == FetcherStep::Tile
-            && self.fetcher_ticks == 0
-        {
-            // The fetcher samples WIN_EN at the start of a tile. Pixels already
+            && !self.window_restore_strobe
+            && self.fetcher_step == FetcherStep::Tile;
+        // A disable can cancel the window's first tile before the map read
+        // completes. Subsequent tiles keep the index already on the VRAM bus.
+        let cancel_start = leaving_window && self.fetcher_x == 0;
+        if leaving_window {
+            // Window disable changes the tilemap driver. Pixels already
             // in the FIFO still reach the LCD before the first background tile.
             self.fetching_window = false;
             self.window_line = self.window_line.wrapping_add(1);
             self.fetcher_x = ((usize::from(self.pixel_x) + self.bg_fifo.len()) / 8) as u8;
         }
 
+        // Drive the VRAM address on the first dot of each two-dot read.
+        // The two bitplanes have independent live LCDC and scroll inputs.
+        // Window activation resets the fetch counter on the opposite clock
+        // edge. Its first tile samples on the second dot of each read.
+        let sample_dot = u8::from(self.fetching_window && self.fetcher_x == 0);
+        if self.startup_bg_phase.is_none() && (self.fetcher_ticks == sample_dot || cancel_start) {
+            match self.fetcher_step {
+                FetcherStep::Tile => self.fetched_tile = self.fetch_tile_id(vram),
+                FetcherStep::DataLow => self.fetched_low = vram[self.fetch_tile_row_offset()],
+                FetcherStep::DataHigh => self.fetched_high = vram[self.fetch_tile_row_offset() + 1],
+                FetcherStep::Push => unreachable!(),
+            }
+        }
         self.fetcher_ticks += 1;
-
         if self.fetcher_ticks < 2 {
             return;
         }
-
         self.fetcher_ticks = 0;
-
         match self.fetcher_step {
-            FetcherStep::Tile => {
-                self.fetched_tile = self.fetch_tile_id(vram);
-
-                self.fetcher_step = FetcherStep::DataLow;
-            }
-
-            FetcherStep::DataLow => {
-                let offset = self.fetch_tile_row_offset();
-
-                self.fetched_low = vram[offset];
-
-                self.fetcher_step = FetcherStep::DataHigh;
-            }
-
+            FetcherStep::Tile => self.fetcher_step = FetcherStep::DataLow,
+            FetcherStep::DataLow => self.fetcher_step = FetcherStep::DataHigh,
             FetcherStep::DataHigh => {
-                let offset = self.fetch_tile_row_offset();
-
-                self.fetched_high = vram[offset + 1];
-
-                // The first fetch sequence is discarded.
-                // This creates the Mode 3 startup delay.
+                // The startup pass clocks the hidden positions before the
+                // shifter can load the first visible tile.
                 if self.fetcher_first_pass {
                     self.fetcher_first_pass = false;
                     self.fetcher_step = FetcherStep::Tile;
@@ -473,34 +559,66 @@ impl Ppu {
     }
 
     fn tick_bg_pipeline(&mut self, vram: &[u8; 0x2000]) -> Option<(u8, u8, Option<ObjPixel>)> {
+        self.tick_startup_bg_read(vram);
         if self.obj_fetch_active {
             self.tick_obj_fetch(vram);
-            return None;
-        }
-
-        if self.should_start_obj_fetch() {
-            self.start_obj_fetch();
-            self.tick_obj_fetch(vram);
-            return None;
+            if self.obj_fetch_active && self.lcdc & 2 != 0 && !self.obj_disable_strobe {
+                return None;
+            }
         }
 
         if self.should_start_window_fetch() {
             self.start_window_fetch();
         }
+        // A simultaneous window hit reserves the VRAM bus until its first
+        // tile is ready. The pending sprite still matches the frozen X.
+        let window_read =
+            self.fetching_window && self.fetcher_x == 0 && self.fetcher_step != FetcherStep::Push;
+        if !window_read && self.should_start_obj_fetch() {
+            self.start_obj_fetch();
+            self.tick_obj_fetch(vram);
+            return None;
+        }
 
+        if self.window_startup_wait > 0 {
+            self.window_startup_wait -= 1;
+            return None;
+        }
         if self.startup_ticks < BG_STARTUP_DOTS {
             self.startup_ticks += 1;
         }
 
+        // At the end of the startup tile fetch the fine counter compares against
+        // live SCX each dot. Once it matches, later writes only affect the
+        // tile address. Discarding one FIFO pixel per missed clock preserves
+        // the shifter position without advancing the visible X coordinate.
+        if (!self.fetcher_first_pass
+            || (self.fetcher_step == FetcherStep::DataHigh && self.fetcher_ticks == 1))
+            && let Some(count) = self.fine_scroll_counter
+        {
+            if count == self.scx & 7 {
+                self.fine_scroll_counter = None;
+            } else {
+                self.pixels_to_discard = self.pixels_to_discard.saturating_add(1);
+                self.fine_scroll_counter = Some((count + 1).min(7));
+            }
+        }
         // Fetcher runs first.
         self.tick_bg_fetcher(vram);
 
-        let fetched_color_id = self.bg_fifo.pop_front()?;
-        let color_id = if self.lcdc & 0x01 != 0 {
-            fetched_color_id
-        } else {
-            0
-        };
+        // An armed WX match at a tile boundary delays the shifter reload by
+        // one pixel. The LCD shifts out colour zero while OBJ shifts normally.
+        let second_window_match = self.fetching_window && self.fetcher_x > 1;
+        let window_match = self.window_y_triggered
+            && self.wx == self.pixel_x + WINDOW_X_OFFSET
+            && self.pixels_to_discard == 0
+            && self.bg_fifo.len() == 8;
+        let slip = window_match
+            && (second_window_match
+                || (self.lcdc & 0x20 == 0
+                    && !self.fetching_window
+                    && self.window_disabled_at_pixel));
+        let fetched_color_id = if slip { 0 } else { self.bg_fifo.pop_front()? };
 
         // Fine scrolling and a window that starts off-screen discard FIFO pixels.
         if self.pixels_to_discard > 0 {
@@ -514,9 +632,14 @@ impl Ppu {
 
         let x = self.pixel_x;
         let obj_pixel = self.obj_fifo.pop_front().flatten();
+        // The WX comparison is captured before the next visible pixel.
+        // A register write between capture and window startup preserves the hit.
+        self.previous_window_x_match = self.window_x_match;
+        self.window_disabled_at_pixel = self.lcdc & 0x20 == 0;
+        self.window_x_match = self.pixel_x + 1 + WINDOW_X_OFFSET == self.wx;
         self.pixel_x += 1;
 
-        Some((x, color_id, obj_pixel))
+        Some((x, fetched_color_id, obj_pixel))
     }
 
     fn should_start_window_fetch(&self) -> bool {
@@ -524,10 +647,9 @@ impl Ppu {
             return false;
         }
 
-        if self.lcdc & 0x20 == 0
+        if (self.lcdc & 0x20 == 0 && !self.window_restore_strobe)
             || self.lcdc & 0x01 == 0
             || !self.window_y_triggered
-            || self.wx > 166
         {
             return false;
         }
@@ -535,15 +657,34 @@ impl Ppu {
         // The WX comparator sees seven positions before the first visible
         // pixel. The initial tile fetch consumes the preceding startup dots.
         if self.startup_ticks < BG_STARTUP_DOTS {
-            let start = BG_STARTUP_DOTS - WINDOW_X_OFFSET;
-            self.startup_ticks.checked_sub(start) == Some(self.wx)
+            let start = BG_STARTUP_DOTS - 8;
+            self.wx < WINDOW_X_OFFSET && self.startup_ticks.checked_sub(start) == Some(self.wx)
         } else {
-            self.pixels_to_discard == 0 && self.pixel_x + WINDOW_X_OFFSET == self.wx
+            self.pixels_to_discard == 0
+                && if self.pixel_x == 0 {
+                    self.wx == WINDOW_X_OFFSET
+                } else {
+                    self.window_x_match
+                        || (self.window_disabled_at_pixel && self.previous_window_x_match)
+                }
         }
     }
 
     fn start_window_fetch(&mut self) {
+        // A hidden WX match reaches the fetcher on the next dot. At WX=0
+        // the counter is still parked. A nonzero fine scroll holds off its
+        // first clock until the match and release of the SCX gate.
+        self.window_startup_wait = 0;
+        if self.startup_ticks < BG_STARTUP_DOTS {
+            self.window_startup_wait = 1;
+            let fine_scroll = self.scx & 7;
+            if self.wx == 0 && fine_scroll != 0 {
+                self.window_startup_wait += fine_scroll + 1;
+            }
+        }
+        self.startup_bg_phase = None;
         self.fetching_window = true;
+        self.fine_scroll_counter = None;
         self.fetcher_first_pass = false;
         self.bg_fifo.clear();
 
@@ -555,7 +696,17 @@ impl Ppu {
         self.fetched_low = 0;
         self.fetched_high = 0;
 
-        self.pixels_to_discard = WINDOW_X_OFFSET.saturating_sub(self.wx);
+        self.pixels_to_discard = if self.startup_ticks < BG_STARTUP_DOTS {
+            WINDOW_X_OFFSET.saturating_sub(self.wx)
+        } else {
+            0
+        };
+    }
+
+    fn sample_window_y(&mut self) {
+        if self.ly < 144 && self.ly == self.wy && self.lcdc & 0x20 != 0 {
+            self.window_y_triggered = true;
+        }
     }
 
     fn current_mode(&self) -> PpuMode {
@@ -591,9 +742,10 @@ impl Ppu {
 
         let mode = self.current_mode();
 
-        let vblank_entry = self.ly == 144 && self.dot == 0;
         let lyc_s = self.stat & 0x40 != 0 && self.ly_coincidence;
-        let mode_2_s = self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || vblank_entry);
+        // The line-end pulse clocks both LY and the Mode 2 STAT source.
+        let mode_2_s =
+            self.stat & 0x20 != 0 && (mode == PpuMode::OamScan || self.visible_line_ending());
         let mode_1_s = self.stat & 0x10 != 0 && mode == PpuMode::VBlank;
         let mode_0_s = self.stat & 0x08 != 0 && mode == PpuMode::HBlank;
 
@@ -610,6 +762,11 @@ impl Ppu {
 
         let request_interrupt = !self.stat_irq_line && new_line;
         self.stat_irq_line = new_line;
+
+        #[cfg(feature = "scanline-trace")]
+        if request_interrupt {
+            self.record_scanline_event(ScanlineEvent::StatRequest);
+        }
 
         request_interrupt
     }
@@ -667,21 +824,57 @@ impl Ppu {
         }
     }
 
+    pub(crate) fn begin_lcdc_write(&mut self, value: u8) {
+        // The OBJ X-match gate can release the pixel clock before the
+        // register write reaches the output mixer.
+        self.obj_disable_strobe = value & 2 == 0;
+        // CPU B can complete a captured WX match on the leading edge of
+        // a window restore. The blob completes it on the register strobe.
+        self.window_restore_strobe = self.display == DmgDisplay::CpuB
+            && value & 0x20 != 0
+            && self.lcdc & 0x20 == 0
+            && self.window_x_match
+            && self.window_disabled_at_pixel;
+    }
+
     pub fn write_register(&mut self, address: u16, value: u8) -> bool {
         match address {
             0xFF40 => {
                 let was_enabled = self.lcd_enabled();
+                #[cfg(feature = "scanline-trace")]
+                if (self.lcdc ^ value) & 1 != 0 {
+                    self.record_scanline_event(ScanlineEvent::BackgroundEnable(value & 1 != 0));
+                }
+                if let Some(pixel) = &mut self.lcd_pixel {
+                    // Before column zero the LCD has yet to sample this line.
+                    // CPU B also passes a rising BG enable to the pending column.
+                    if pixel.x == 0 && value & 2 == 0 {
+                        pixel.obj = None;
+                    }
+                    if pixel.x == 0 || (self.display == DmgDisplay::CpuB && value & 1 != 0) {
+                        pixel.bg_enabled = value & 1 != 0;
+                    }
+                }
+                self.obj_disable_strobe = false;
+                self.window_restore_strobe = false;
                 self.lcdc = value;
 
                 if !self.lcd_enabled() {
                     self.ly = 0;
                     self.dot = 0;
+                    self.lcd_pixel = None;
+                    self.bgp_written = false;
+                    self.emitted_since_bgp_write = false;
 
                     self.window_line = 0;
                     self.window_y_triggered = false;
                     self.first_line_after_lcd_enable = false;
                 } else if !was_enabled {
                     self.first_line_after_lcd_enable = true;
+                    #[cfg(feature = "scanline-trace")]
+                    if let Some(trace) = &mut self.scanline_trace {
+                        trace.start_line(self.ly);
+                    }
                 }
 
                 if was_enabled != self.lcd_enabled() {
@@ -697,7 +890,17 @@ impl Ppu {
 
             0xFF45 => self.lyc = value,
 
-            0xFF47 => self.bgp = value,
+            0xFF47 => {
+                if self.bgp_written
+                    && self.emitted_since_bgp_write
+                    && let Some(pixel) = &mut self.lcd_pixel
+                {
+                    pixel.overlap_palette = Some(self.bgp | value);
+                }
+                self.bgp_written = true;
+                self.emitted_since_bgp_write = false;
+                self.bgp = value;
+            }
             0xFF48 => self.obp0 = value,
             0xFF49 => self.obp1 = value,
             0xFF4A => self.wy = value,
@@ -716,24 +919,22 @@ impl Ppu {
             return result;
         }
 
+        if let Some(pixel) = self.lcd_pixel.take() {
+            self.emit_lcd_pixel(pixel);
+        }
+        if self.dot.is_multiple_of(4) {
+            self.sample_window_y();
+        }
         let previous_mode = self.current_mode();
         if self.current_mode() == PpuMode::Drawing {
             if let Some((x, color_id, obj_pixel)) = self.tick_bg_pipeline(vram) {
-                self.bg_line_color_ids[x as usize] = color_id;
-
-                let bg_shade = self.bg_palette_color(color_id);
-
-                let shade = match obj_pixel {
-                    Some(obj) if !obj.behind_bg || color_id == 0 => {
-                        let palette = if obj.use_obp1 { self.obp1 } else { self.obp0 };
-                        let shift = obj.color_id * 2;
-
-                        (palette >> shift) & 0b11
-                    }
-
-                    _ => bg_shade,
-                };
-                self.set_pixel(x, self.ly, shade);
+                self.lcd_pixel = Some(LcdPixel {
+                    x,
+                    bg_color: color_id,
+                    obj: obj_pixel.filter(|_| self.lcdc & 2 != 0),
+                    bg_enabled: self.lcdc & 1 != 0,
+                    overlap_palette: None,
+                });
             }
 
             if self.pixel_x == 160 {
@@ -773,6 +974,16 @@ impl Ppu {
 
             if self.ly == 154 {
                 self.ly = 0;
+            }
+        }
+
+        #[cfg(feature = "scanline-trace")]
+        if (self.ly == 0 && self.dot == 0)
+            || (self.visible_line_ending() && self.dot == self.scanline_length() - LINE_END_LEAD)
+        {
+            let ly = self.read_ly();
+            if let Some(trace) = &mut self.scanline_trace {
+                trace.start_line(ly);
             }
         }
 
@@ -816,10 +1027,17 @@ impl Ppu {
                 && self.current_mode() == PpuMode::OamScan)
     }
 
-    fn bg_palette_color(&self, color_id: u8) -> u8 {
-        let shift = color_id * 2;
-
-        (self.bgp >> shift) & 0b11
+    fn emit_lcd_pixel(&mut self, pixel: LcdPixel) {
+        let bg_color = if pixel.bg_enabled { pixel.bg_color } else { 0 };
+        let (palette, color) = match pixel.obj {
+            Some(obj) if !obj.behind_bg || bg_color == 0 => (
+                if obj.use_obp1 { self.obp1 } else { self.obp0 },
+                obj.color_id,
+            ),
+            _ => (pixel.overlap_palette.unwrap_or(self.bgp), bg_color),
+        };
+        self.emitted_since_bgp_write = true;
+        self.set_pixel(pixel.x, self.ly, (palette >> (2 * color)) & 3);
     }
 
     fn set_pixel(&mut self, x: u8, y: u8, shade: u8) {
@@ -830,6 +1048,35 @@ impl Ppu {
         let index = y as usize * 160 + x as usize;
 
         self.framebuffer[index] = shade;
+
+        #[cfg(feature = "scanline-trace")]
+        self.record_scanline_event(ScanlineEvent::Pixel { x, shade });
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn start_scanline_trace(&mut self, ly: u8) {
+        self.scanline_trace = Some(ScanlineTrace::new(ly));
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn scanline_trace(&self) -> &[ScanlineSample] {
+        self.scanline_trace
+            .as_ref()
+            .map_or(&[], ScanlineTrace::samples)
+    }
+
+    #[cfg(feature = "scanline-trace")]
+    pub(crate) fn record_scanline_event(&mut self, event: ScanlineEvent) {
+        let (ly, dot) = if self.visible_line_ending() {
+            (self.ly + 1, self.dot as i16 - self.scanline_length() as i16)
+        } else {
+            (self.ly, self.dot as i16)
+        };
+        if self.lcd_enabled()
+            && let Some(trace) = &mut self.scanline_trace
+        {
+            trace.record(ly, dot, event);
+        }
     }
 
     pub fn framebuffer(&self) -> &[u8; 160 * 144] {
@@ -883,7 +1130,8 @@ impl Ppu {
         self.next_sprite_index = 0;
     }
 
-    fn obj_tile_and_row(&self, sprite: Sprite) -> (u8, usize) {
+    fn obj_plane_address(&self) -> usize {
+        let sprite = self.active_sprite.expect("OBJ fetch without active sprite");
         let sprite_y = sprite.y as i16 - 16;
         let height = self.sprite_height();
 
@@ -901,7 +1149,7 @@ impl Ppu {
             sprite.tile
         };
 
-        (tile_id, (row % 8) as usize)
+        usize::from(tile_id) * 16 + (row & 7) as usize * 2
     }
 
     fn merge_active_sprite_into_fifo(&mut self) {
@@ -1036,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn ppu_requests_vblank_when_line_144_starts() {
+    fn ppu_requests_vblank_when_mode_1_starts() {
         let mut ppu = Ppu::new();
 
         let vram = [0u8; 0x2000];
@@ -1050,13 +1298,25 @@ mod tests {
 
         assert_eq!(ppu.read_register(0xFF44), 143);
 
-        for _ in 0..455 {
+        for _ in 0..453 {
             let result = ppu.tick(&vram, &oam);
             assert!(!result.request_vblank);
         }
 
+        assert_eq!(ppu.read_register(0xFF44), 143);
+        assert!(!ppu.write_register(0xFF41, 0x20));
+
+        for request_stat in [true, false] {
+            let result = ppu.tick(&vram, &oam);
+            assert!(!result.request_vblank);
+            assert_eq!(result.request_stat, request_stat);
+            assert_eq!(ppu.read_register(0xFF44), 144);
+            assert_eq!(ppu.read_register(0xFF41) & 0b11, 0);
+        }
+
         let result = ppu.tick(&vram, &oam);
 
+        assert!(!result.request_stat);
         assert!(result.request_vblank);
         assert_eq!(ppu.read_register(0xFF44), 144);
         assert_eq!(ppu.read_register(0xFF41) & 0b11, 1);
@@ -1171,7 +1431,6 @@ mod tests {
 
     #[test]
     fn clearing_window_enable_finishes_queued_window_pixels() {
-        let mut ppu = Ppu::new();
         let mut vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1186,27 +1445,44 @@ mod tests {
         }
         vram[0x1806..0x1820].fill(2);
         vram[0x1C00..].fill(1);
-        ppu.write_register(0xFF47, 0xE4);
-        ppu.write_register(0xFF4B, 47);
-        ppu.write_register(0xFF40, 0xF1);
 
-        let mut disabled = false;
-        let mut reenabled = false;
-        for _ in 0..452 {
-            ppu.tick(&vram, &oam);
-            if !disabled && ppu.framebuffer()[40] == 3 {
-                ppu.write_register(0xFF40, 0xD1);
-                disabled = true;
+        for (after_map_read, window_end) in [(false, 48), (true, 56)] {
+            // Both runs issue the disable with window pixels still queued.
+            let mut line = Ppu::new();
+            line.write_register(0xFF47, 0xE4);
+            line.write_register(0xFF4B, 47);
+            line.write_register(0xFF40, 0xF1);
+            let mut disabled = false;
+            let mut reenabled = false;
+            for _ in 0..452 {
+                line.tick(&vram, &oam);
+                if !disabled
+                    && line.fetching_window
+                    && line.fetcher_x == 1
+                    && line.fetcher_step == FetcherStep::Tile
+                    && line.fetcher_ticks == u8::from(after_map_read)
+                {
+                    line.write_register(0xFF40, 0xD1);
+                    disabled = true;
+                }
+                if disabled && !reenabled && line.framebuffer()[window_end] == 2 {
+                    line.write_register(0xFF40, 0xF1);
+                    reenabled = true;
+                }
             }
-            if disabled && !reenabled && ppu.framebuffer()[48] == 2 {
-                ppu.write_register(0xFF40, 0xF1);
-                reenabled = true;
-            }
+            assert!(disabled && reenabled);
+            assert_eq!(line.framebuffer()[..40], [1; 40]);
+            assert!(
+                line.framebuffer()[40..window_end]
+                    .iter()
+                    .all(|&shade| shade == 3)
+            );
+            assert!(
+                line.framebuffer()[window_end..160]
+                    .iter()
+                    .all(|&shade| shade == 2)
+            );
         }
-
-        assert_eq!(ppu.framebuffer()[..40], [1; 40]);
-        assert_eq!(ppu.framebuffer()[40..48], [3; 8]);
-        assert_eq!(ppu.framebuffer()[48..160], [2; 112]);
     }
 
     #[test]
@@ -1248,7 +1524,7 @@ mod tests {
 
     #[test]
     fn fifo_drives_mode3_end() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1287,7 +1563,7 @@ mod tests {
 
     #[test]
     fn fifo_scx_penalty_delays_real_hblank() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1319,7 +1595,7 @@ mod tests {
 
     #[test]
     fn caches_visible_sprites_when_mode3_starts() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1348,7 +1624,7 @@ mod tests {
 
     #[test]
     fn mode3_cache_contains_at_most_ten_sprites() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1372,7 +1648,7 @@ mod tests {
 
     #[test]
     fn obj_fifo_renders_sprite_pixel() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let mut vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1405,7 +1681,7 @@ mod tests {
 
     #[test]
     fn obj_fifo_respects_bg_priority() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let mut vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1622,7 +1898,7 @@ mod tests {
 
     #[test]
     fn oam_scan_selects_one_entry_every_two_dots() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1657,7 +1933,7 @@ mod tests {
 
     #[test]
     fn oam_scan_does_not_read_future_entries() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 

@@ -8,8 +8,8 @@ python3 scripts/verify_dmg.py
 
 The first run downloads pinned public test fixtures and verifies their SHA-256 hashes.
 Verified downloads are reused under `target/`. The suite runs the workspace tests,
-including 15 Blargg CPU and timing ROMs, the Mooneye matrix on both DMG profiles, and
-`dmg-acid2` v1.0 on DMG-A/B/C. The Acid2 check compares all 23,040 pixels at the
+including 15 Blargg CPU and timing ROMs, the Mooneye matrix on both DMG profiles,
+the Mealybug DMG reference images, and `dmg-acid2` v1.0 on DMG-A/B/C. The Acid2 check compares all 23,040 pixels at the
 30th completed frame with the upstream DMG image. If frame 30 never arrives,
 the runner stops after 33,554,432 T-cycles and reports the ROM and the last PC.
 
@@ -40,17 +40,40 @@ Both baseline runs used the core's then-current shared startup state. The [basel
 
 ## Mealybug Tearoom
 
-The full command also compares the two upstream [DMG-CPU B references](https://github.com/mattcurrie/mealybug-tearoom-tests/tree/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/expected/DMG-CPU%20B)
-on the DMG-A/B/C profile at the ROM's `LD B,B` breakpoint, within the same
-cycle budget. The [initial results](mealybug-baseline.txt) fix the starting
-point for the PPU work. Promote a passing case to `required` in the
-[manifest](../scripts/mealybug-dmg.tsv) so any future mismatch fails CI.
-A missing fixture, invalid reference, or timeout fails CI for every case.
+All **26/26** pinned hardware images match exactly. The initial run matched
+1/26 on core `1b79120`. [Initial baseline](mealybug-baseline.txt)
 
-| DMG-CPU B case | Initial differing pixels | Current differing pixels |
-| --- | ---: | ---: |
-| `m3_lcdc_bg_en_change` | 2,914 | 1,742 |
-| `m3_lcdc_win_en_change_multiple_wx` | 6,044 | 901 |
+The suite contains 24 ROMs with DMG-blob images. Two ROMs also have DMG-CPU B
+images. Each comparison boots a fresh emulator with DMG-A/B/C startup state
+and the display timing of the photographed unit. The manifest pins a SHA-256
+hash for each ROM and reference PNG. [Manifest](../scripts/mealybug-dmg.tsv) · [Hardware images](https://github.com/mattcurrie/mealybug-tearoom-tests/tree/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/expected)
 
-Both cases still have raster timing mismatches. A successful verification
-command checks the existing baseline and reports these two known mismatches.
+| ROM with two references | Pixels that differ between the hardware images |
+| --- | ---: |
+| `m3_lcdc_bg_en_change` | 228 |
+| `m3_lcdc_win_en_change_multiple_wx` | 3 |
+
+The runner captures the screen at the ROM's `LD B,B` breakpoint and compares
+all 23,040 pixels. A mismatch, an unavailable or invalid fixture, or a timeout
+at the 33,554,432 T-cycle budget fails the command. The matrix reports every
+reference result even after an individual failure.
+
+Run the matrix or isolate a ROM from the repository root.
+
+```sh
+python3 scripts/verify_dmg.py --mealybug
+python3 scripts/verify_dmg.py --mealybug m3_lcdc_bg_en_change
+```
+
+To trace a scanline, choose a ROM, a line from 0 to 143, and optionally its
+hardware target. The trace defaults to DMG-CPU B when available.
+
+```sh
+python3 scripts/verify_dmg.py --trace-mealybug m3_lcdc_bg_en_change 54 'DMG-CPU B'
+```
+
+On line 54, STAT requests an interrupt two dots before Mode 2 starts. The CPU
+reaches the STAT vector at dot 16 and clears LCDC bit 0 at dot 102. The first
+blanked pixel is x=4 in both captures. The hardware references differ on
+background restoration. The trace reports each emitted pixel beside its expected
+shade and returns the exit status of the full image comparison.
