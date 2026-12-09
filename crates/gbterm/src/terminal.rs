@@ -1,4 +1,5 @@
 use std::io::{self, IsTerminal, Stdout, Write};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
@@ -18,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance};
 
-const DMG_CLOCK_HZ: u128 = 4_194_304;
+const DMG_CLOCK_HZ: u128 = gb_core::gameboy::DMG_CLOCK_HZ as u128;
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 const FRAME_CYCLES: u128 = 70_224;
 const INPUT_POLL_CYCLES: u128 = DMG_CLOCK_HZ / 250;
@@ -42,41 +43,137 @@ const BUTTONS: [Button; 8] = [
     Button::Select,
 ];
 
-pub fn play(game: &mut GameBoy) -> io::Result<()> {
+struct Screen {
+    size: (u16, u16),
+    pixels: [u8; SCREEN_WIDTH * SCREEN_HEIGHT],
+    warning: Option<Arc<str>>,
+}
+
+pub fn play(game: &mut GameBoy, mute: bool) -> io::Result<()> {
     let mut session = Session::enter()?;
-    let (columns, rows) = terminal::size()?;
-    let mut display = Display::new(columns, rows);
+    let size = terminal::size()?;
+    // Rendezvous only when the renderer is ready. A slow terminal can never
+    // accumulate old frames or block the audio producer.
+    let (frames, updates) = mpsc::sync_channel::<Screen>(0);
+    std::thread::scope(|scope| {
+        let renderer = scope.spawn(|| {
+            let mut display = Display::new(size.0, size.1, None);
+            for screen in updates {
+                if screen.size != (display.columns as u16, display.rows as u16)
+                    || display.warning != screen.warning
+                {
+                    display = Display::new(screen.size.0, screen.size.1, screen.warning);
+                }
+                display.draw(&mut session.output, &screen.pixels)?;
+            }
+            io::Result::Ok(())
+        });
+        let result = emulate(game, mute, frames, size, || renderer.is_finished());
+        renderer
+            .join()
+            .map_err(|_| io::Error::other("terminal renderer stopped"))??;
+        result
+    })
+}
+
+fn emulate(
+    game: &mut GameBoy,
+    mute: bool,
+    frames: mpsc::SyncSender<Screen>,
+    mut size: (u16, u16),
+    renderer_finished: impl Fn() -> bool,
+) -> io::Result<()> {
+    let mut warning = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut audio = if mute {
+        None
+    } else {
+        match crate::audio::Output::open() {
+            Ok(output) => {
+                game.set_audio_sample_rate(output.rate);
+                Some(output)
+            }
+            Err(error) => {
+                warning = Some(Arc::from(format!("Sound unavailable: {error}")));
+                None
+            }
+        }
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    if !mute {
+        warning = Some(Arc::from("Sound unavailable on this platform"));
+    }
+
     let mut needs_redraw = true;
-    let clock = Instant::now();
+    let mut clock = Instant::now();
     let mut cycles = 0;
     let mut discarded_cycles = 0;
 
-    loop {
-        // Stay anchored to one clock and discard backlog beyond one frame so a
-        // slow terminal or a suspended process does not cause fast-forward.
-        let elapsed_cycles =
-            clock.elapsed().as_nanos() * DMG_CLOCK_HZ / NANOS_PER_SECOND - discarded_cycles;
-        let target_cycles = elapsed_cycles.min(cycles + FRAME_CYCLES);
-        discarded_cycles += elapsed_cycles - target_cycles;
-        while cycles < target_cycles {
+    while !renderer_finished() {
+        let mut audio_budget: Option<u128> = None;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(output) = &mut audio {
+            match output.free_frames() {
+                Ok(free) => {
+                    // One instruction may run past the budget by up to 24 T-cycles.
+                    let ticks = free as u128 * DMG_CLOCK_HZ / u128::from(output.rate);
+                    audio_budget = Some(ticks.saturating_sub(24).min(FRAME_CYCLES));
+                }
+                Err(error) => {
+                    audio = None;
+                    game.set_audio_sample_rate(0);
+                    warning = Some(Arc::from(format!("Sound unavailable: {error}")));
+                    needs_redraw = true;
+                    clock = Instant::now();
+                    cycles = 0;
+                    discarded_cycles = 0;
+                }
+            }
+        }
+
+        let target = if let Some(budget) = audio_budget {
+            cycles + budget
+        } else {
+            let elapsed =
+                clock.elapsed().as_nanos() * DMG_CLOCK_HZ / NANOS_PER_SECOND - discarded_cycles;
+            let target = elapsed.min(cycles + FRAME_CYCLES);
+            discarded_cycles += elapsed - target;
+            target
+        };
+        while cycles < target {
             cycles += u128::from(game.step());
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(output) = &mut audio {
+                output.enqueue(game.audio_samples());
+            }
             needs_redraw |= game.take_frame_ready();
         }
 
         if needs_redraw {
-            display.draw(&mut session.output, game.framebuffer())?;
-            needs_redraw = false;
+            let screen = Screen {
+                size,
+                pixels: *game.framebuffer(),
+                warning: warning.clone(),
+            };
+            match frames.try_send(screen) {
+                Ok(()) => needs_redraw = false,
+                Err(mpsc::TrySendError::Full(_)) => {}
+                Err(mpsc::TrySendError::Disconnected(_)) => break,
+            }
         }
 
-        let next_poll =
-            (cycles + discarded_cycles + INPUT_POLL_CYCLES) * NANOS_PER_SECOND / DMG_CLOCK_HZ;
-        let wait = next_poll.saturating_sub(clock.elapsed().as_nanos()) as u64;
-        if !event::poll(Duration::from_nanos(wait))? {
+        let wait = if audio_budget.is_some() {
+            Duration::from_millis(2)
+        } else {
+            let next =
+                (cycles + discarded_cycles + INPUT_POLL_CYCLES) * NANOS_PER_SECOND / DMG_CLOCK_HZ;
+            Duration::from_nanos(next.saturating_sub(clock.elapsed().as_nanos()) as u64)
+        };
+        if !event::poll(wait)? {
             continue;
         }
-
         match event::read()? {
-            Event::Key(key) if is_quit(key) => return Ok(()),
+            Event::Key(key) if is_quit(key) => break,
             Event::Key(key) => update_button(game, key),
             Event::FocusLost => {
                 for button in BUTTONS {
@@ -84,12 +181,13 @@ pub fn play(game: &mut GameBoy) -> io::Result<()> {
                 }
             }
             Event::Resize(columns, rows) => {
-                display = Display::new(columns, rows);
+                size = (columns, rows);
                 needs_redraw = true;
             }
             _ => {}
         }
     }
+    Ok(())
 }
 
 fn is_quit(key: KeyEvent) -> bool {
@@ -230,6 +328,7 @@ fn has_keyboard_flags(input: &io::Stdin, output: &mut Stdout) -> io::Result<bool
 }
 
 struct Display {
+    warning: Option<Arc<str>>,
     columns: usize,
     rows: usize,
     width: usize,
@@ -240,13 +339,15 @@ struct Display {
 }
 
 impl Display {
-    fn new(columns: u16, rows: u16) -> Self {
+    fn new(columns: u16, rows: u16, warning: Option<Arc<str>>) -> Self {
         let columns = usize::from(columns);
         let rows = usize::from(rows);
-        let max_height = rows.saturating_sub(CONTROLS.len()).min(SCREEN_HEIGHT / 2);
+        let footer = CONTROLS.len() + usize::from(warning.is_some());
+        let max_height = rows.saturating_sub(footer).min(SCREEN_HEIGHT / 2);
         let width = columns.min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2));
         let height = (width * (SCREEN_HEIGHT / 2)).div_ceil(SCREEN_WIDTH);
         Self {
+            warning,
             columns,
             rows,
             width,
@@ -263,17 +364,19 @@ impl Display {
         framebuffer: &[u8; SCREEN_WIDTH * SCREEN_HEIGHT],
     ) -> io::Result<()> {
         self.output.clear();
-        let controls_start = self.rows.saturating_sub(CONTROLS.len());
+        let footer = self.warning.as_deref().into_iter().chain(CONTROLS);
+        let controls_start = self
+            .rows
+            .saturating_sub(CONTROLS.len() + usize::from(self.warning.is_some()));
         if self.clear {
             queue!(self.output, ResetColor, Clear(ClearType::All))?;
-            for (row, controls) in (controls_start..self.rows).zip(CONTROLS) {
+            for (row, controls) in (controls_start..self.rows).zip(footer) {
                 // Avoid wrapping on the last row of the terminal.
-                let length = controls.len().min(self.columns.saturating_sub(1));
-                queue!(
-                    self.output,
-                    MoveTo(0, row as u16),
-                    Print(&controls[..length])
-                )?;
+                let text: String = controls
+                    .chars()
+                    .take(self.columns.saturating_sub(1))
+                    .collect();
+                queue!(self.output, MoveTo(0, row as u16), Print(text))?;
             }
             self.clear = false;
         }

@@ -1,3 +1,4 @@
+pub use crate::apu::sampler::CLOCK_HZ as DMG_CLOCK_HZ;
 use crate::ppu::DmgDisplay;
 use crate::{bus::Bus, cartridge::Cartridge, cpu::Cpu, joypad::Button};
 
@@ -36,12 +37,24 @@ impl GameBoy {
     }
 
     pub fn step(&mut self) -> u8 {
+        self.bus.sampler.samples.clear();
         self.cpu.step(&mut self.bus)
     }
 
     /// Returns the elapsed T-cycles and the opcode executed, if any.
     pub fn step_with_opcode(&mut self) -> (u8, Option<u8>) {
+        self.bus.sampler.samples.clear();
         self.cpu.step_with_opcode(&mut self.bus)
+    }
+
+    /// Enable stereo PCM at a host rate up to the DMG clock (zero disables capture).
+    pub fn set_audio_sample_rate(&mut self, rate: u32) {
+        self.bus.sampler = crate::apu::sampler::Sampler::new(rate);
+    }
+
+    /// Left and right PCM frames produced by the most recent CPU step.
+    pub fn audio_samples(&self) -> &[[f32; 2]] {
+        &self.bus.sampler.samples
     }
 
     pub fn get_bus(&self) -> &Bus {

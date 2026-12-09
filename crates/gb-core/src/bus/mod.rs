@@ -4,7 +4,7 @@ mod constants;
 pub(crate) mod test_utils;
 
 use crate::{
-    apu::Apu,
+    apu::{Apu, sampler::Sampler},
     cartridge::Cartridge,
     gameboy::DmgRevision,
     joypad::{Button, Joypad},
@@ -19,6 +19,7 @@ pub struct Bus {
     joypad: Joypad,
     timer: Timer,
     apu: Apu,
+    pub(crate) sampler: Sampler,
     serial: Serial,
     ppu: Ppu,
 
@@ -79,6 +80,7 @@ impl Bus {
             joypad: Joypad::new(),
             timer: Timer::new(),
             apu: Apu::new(),
+            sampler: Sampler::default(),
             serial: Serial::new(),
             ppu: Ppu::new(),
 
@@ -276,6 +278,9 @@ impl Bus {
             INTERRUPT_FLAG_ADDRESS => self.interrupt_flag = value & 0x1F,
             JOYPAD_ADDRESS => self.update_joypad(|joypad| joypad.write(value)),
             DIV_ADDRESS => {
+                if self.timer.read_div() & 0x10 != 0 {
+                    self.apu.divider_edge();
+                }
                 if self.timer.write_div() {
                     self.request_interrupt(Interrupt::Timer);
                 }
@@ -340,9 +345,15 @@ impl Bus {
     }
 
     pub fn tick(&mut self) {
+        let div = self.timer.read_div();
         if self.timer.tick() {
             self.request_interrupt(Interrupt::Timer);
         }
+        if div & !self.timer.read_div() & 0x10 != 0 {
+            self.apu.divider_edge();
+        }
+        self.apu.tick();
+        self.sampler.tick(&self.apu);
         if self.serial.tick() {
             self.request_interrupt(Interrupt::Serial);
         }

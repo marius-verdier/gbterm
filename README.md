@@ -12,6 +12,12 @@ Play in a Unix terminal that supports the Kitty keyboard protocol with key press
 
 The interactive CLI was tested through a pseudo-terminal that reports Kitty key events.
 
+## Sound
+
+Interactive play sends the four DMG channels to the default audio output on macOS and Linux. Use the system volume controls or start with `gbterm --mute game.gb` to play silently. If the output is unavailable or disconnects, a message appears in the terminal and play continues at normal speed.
+
+Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu, install `libasound2-dev` and `pkg-config`. Headless frame export runs at full speed without opening an audio device.
+
 ## Controls
 
 | Key | Game Boy button |

@@ -1,6 +1,6 @@
 # DMG verification
 
-From a clean checkout with Python 3 and a Rust toolchain that supports edition 2024, run the same command as CI.
+From a clean checkout with the [build prerequisites](../README.md#sound) and Python 3, run the same command as CI.
 
 ```sh
 python3 scripts/verify_dmg.py
@@ -8,7 +8,7 @@ python3 scripts/verify_dmg.py
 
 The first run downloads pinned public test fixtures and verifies their SHA-256 hashes.
 Verified downloads are reused under `target/`. The suite runs the workspace tests,
-including 15 Blargg CPU and timing ROMs, the Mooneye matrix on both DMG profiles,
+including 15 Blargg CPU and timing ROMs, all 12 Blargg DMG sound ROMs on DMG-A/B/C, the Mooneye matrix on both DMG profiles,
 the Mealybug DMG reference images, and `dmg-acid2` v1.0 on DMG-A/B/C. The Acid2 check compares all 23,040 pixels at the
 30th completed frame with the upstream DMG image. If frame 30 never arrives,
 the runner stops after 33,554,432 T-cycles and reports the ROM and the last PC.
@@ -27,7 +27,7 @@ The first run downloads and verifies the archive and sprite-priority reference f
 
 The [ROM matrix](../scripts/mooneye-dmg.tsv) covers the applicable acceptance and MBC1/MBC2/MBC5 ROMs plus the sprite-priority framebuffer comparison. The `stat_irq_blocking` ROM applies to DMG-A/B/C, and the startup ROMs each name their applicable revision. The CLI defaults to the DMG-A/B/C profile.
 
-`cargo test --workspace` runs the Rust tests and the existing Blargg ROM tests. Place the Blargg fixtures in `rom/tests/blargg/` using the filenames in the [Blargg runner](../crates/gb-core/src/cpu/mod.rs).
+`cargo test --workspace` runs the Rust tests and the existing Blargg ROM tests. Place the Blargg fixtures in `rom/tests/blargg/` using the base filenames in the [fixture manifest](../scripts/blargg.tsv). The sound runner checks the cartridge RAM signature and final status of each ROM. Separate PCM tests cover pitch, duty, wave RAM playback, noise, stereo routing and sample rate.
 
 ## Results
 
