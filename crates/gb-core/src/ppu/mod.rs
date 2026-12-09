@@ -99,6 +99,7 @@ pub struct Ppu {
     fetched_low: u8,
     fetched_high: u8,
 
+    startup_bg_phase: Option<u8>,
     fetcher_first_pass: bool,
     pixel_x: u8,
     startup_ticks: u8,
@@ -178,6 +179,7 @@ impl Ppu {
             fetched_low: 0,
             fetched_high: 0,
 
+            startup_bg_phase: None,
             fetcher_first_pass: true,
             pixel_x: 0,
             startup_ticks: 0,
@@ -239,6 +241,7 @@ impl Ppu {
         self.fetched_low = 0;
         self.fetched_high = 0;
 
+        self.startup_bg_phase = Some(0);
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
         self.window_x_match = false;
@@ -461,6 +464,21 @@ impl Ppu {
         self.tile_data_offset(self.fetched_tile) + row * 2
     }
 
+    fn tick_startup_bg_read(&mut self, vram: &[u8; 0x2000]) {
+        let Some(phase) = self.startup_bg_phase else {
+            return;
+        };
+        // During the eight hidden pixel clocks the VRAM bus fetches the
+        // first visible tile independently of the sprite-gated shifter.
+        match phase {
+            4 => self.fetched_tile = self.fetch_tile_id(vram),
+            6 => self.fetched_low = vram[self.fetch_tile_row_offset()],
+            8 => self.fetched_high = vram[self.fetch_tile_row_offset() + 1],
+            _ => {}
+        }
+        self.startup_bg_phase = Some(phase.saturating_add(1));
+    }
+
     fn tick_bg_fetcher(&mut self, vram: &[u8; 0x2000]) {
         if self.fetcher_step == FetcherStep::Push {
             // BG pixels are pushed only when the FIFO is empty.
@@ -480,6 +498,7 @@ impl Ppu {
                     // counter on the next tile boundary.
                     self.fine_scroll_counter = Some(0);
                 }
+                self.startup_bg_phase = None;
                 self.fetcher_x = self.fetcher_x.wrapping_add(1);
 
                 self.fetcher_step = FetcherStep::Tile;
@@ -505,7 +524,10 @@ impl Ppu {
 
         // Drive the VRAM address on the first dot of each two-dot read.
         // The two bitplanes have independent live LCDC and scroll inputs.
-        if self.fetcher_ticks == 0 || cancel_start {
+        // Window activation resets the fetch counter on the opposite clock
+        // edge. Its first tile samples on the second dot of each read.
+        let sample_dot = u8::from(self.fetching_window && self.fetcher_x == 0);
+        if self.startup_bg_phase.is_none() && (self.fetcher_ticks == sample_dot || cancel_start) {
             match self.fetcher_step {
                 FetcherStep::Tile => self.fetched_tile = self.fetch_tile_id(vram),
                 FetcherStep::DataLow => self.fetched_low = vram[self.fetch_tile_row_offset()],
@@ -522,8 +544,8 @@ impl Ppu {
             FetcherStep::Tile => self.fetcher_step = FetcherStep::DataLow,
             FetcherStep::DataLow => self.fetcher_step = FetcherStep::DataHigh,
             FetcherStep::DataHigh => {
-                // The first fetch sequence is discarded.
-                // This creates the Mode 3 startup delay.
+                // The startup pass clocks the hidden positions before the
+                // shifter can load the first visible tile.
                 if self.fetcher_first_pass {
                     self.fetcher_first_pass = false;
                     self.fetcher_step = FetcherStep::Tile;
@@ -537,6 +559,7 @@ impl Ppu {
     }
 
     fn tick_bg_pipeline(&mut self, vram: &[u8; 0x2000]) -> Option<(u8, u8, Option<ObjPixel>)> {
+        self.tick_startup_bg_read(vram);
         if self.obj_fetch_active {
             self.tick_obj_fetch(vram);
             if self.obj_fetch_active && self.lcdc & 2 != 0 && !self.obj_disable_strobe {
@@ -544,14 +567,17 @@ impl Ppu {
             }
         }
 
-        if self.should_start_obj_fetch() {
+        if self.should_start_window_fetch() {
+            self.start_window_fetch();
+        }
+        // A simultaneous window hit reserves the VRAM bus until its first
+        // tile is ready. The pending sprite still matches the frozen X.
+        let window_read =
+            self.fetching_window && self.fetcher_x == 0 && self.fetcher_step != FetcherStep::Push;
+        if !window_read && self.should_start_obj_fetch() {
             self.start_obj_fetch();
             self.tick_obj_fetch(vram);
             return None;
-        }
-
-        if self.should_start_window_fetch() {
-            self.start_window_fetch();
         }
 
         if self.window_startup_wait > 0 {
@@ -656,6 +682,7 @@ impl Ppu {
                 self.window_startup_wait += fine_scroll + 1;
             }
         }
+        self.startup_bg_phase = None;
         self.fetching_window = true;
         self.fine_scroll_counter = None;
         self.fetcher_first_pass = false;

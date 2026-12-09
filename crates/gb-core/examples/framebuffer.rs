@@ -33,6 +33,9 @@ fn run_until(game_boy: &mut GameBoy, capture: Capture) -> Result<(), String> {
     while elapsed < MAX_CYCLES {
         let (cycles, opcode) = game_boy.step_with_opcode();
         elapsed += u32::from(cycles);
+        if elapsed > MAX_CYCLES {
+            break;
+        }
         if game_boy.take_frame_ready() {
             completed += 1;
         }
