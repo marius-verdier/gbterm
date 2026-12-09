@@ -53,7 +53,7 @@ def acid2():
     return compare_framebuffer(rom, reference, "30")
 
 
-def compare_framebuffer(rom, reference, capture, scanline=None):
+def compare_framebuffer(rom, reference, capture, scanline=None, display=None):
     with tempfile.TemporaryDirectory(dir=CACHE) as directory:
         shades = Path(directory) / "reference.shades"
         shades.write_bytes(mooneye.reference_frame(reference.read_bytes()))
@@ -63,7 +63,10 @@ def compare_framebuffer(rom, reference, capture, scanline=None):
         ]
         if scanline is not None:
             command.extend(["--features", "scanline-trace"])
-        command.extend(["--", rom, shades, capture])
+        command.append("--")
+        if display is not None:
+            command.extend(["--display", display])
+        command.extend([rom, shades, capture])
         if scanline is not None:
             command.extend(["--scanline", scanline])
         return subprocess.run(command, cwd=ROOT).returncode
@@ -110,12 +113,12 @@ def mealybug_cases(selected):
     return cases
 
 
-def capture_mealybug(rom):
+def capture_mealybug(rom, display):
     with tempfile.TemporaryDirectory(dir=CACHE) as directory:
         output = Path(directory) / "actual.shades"
         command = [
             "cargo", "run", "--quiet", "--locked", "--release", "-p", "gb-core",
-            "--example", "framebuffer", "--", "--capture-breakpoint", rom, output,
+            "--example", "framebuffer", "--", "--display", display, "--capture-breakpoint", rom, output,
         ]
         subprocess.run(command, cwd=ROOT, check=True)
         actual = output.read_bytes()
@@ -135,8 +138,6 @@ def mealybug(selected=None, scanline=None, trace_target=None):
         total += len(references)
         try:
             rom = mealybug_rom(name + ".gb", rom_sha)
-            if scanline is None:
-                actual = capture_mealybug(rom)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
             for target in references:
                 print(f"ERROR {target} {name} ({error})", flush=True)
@@ -144,12 +145,14 @@ def mealybug(selected=None, scanline=None, trace_target=None):
 
         for target, sha in references.items():
             try:
+                display = {"DMG-blob": "blob", "DMG-CPU B": "cpu-b"}[target]
                 reference = mooneye.download(
                     name + ".png", f"{MEALYBUG_SOURCE}/expected/{quote(target)}/{name}.png",
                     sha, cache=CACHE / target,
                 )
                 if scanline is not None:
-                    return compare_framebuffer(rom, reference, "breakpoint", scanline)
+                    return compare_framebuffer(rom, reference, "breakpoint", scanline, display)
+                actual = capture_mealybug(rom, display)
                 expected = mooneye.reference_frame(reference.read_bytes())
                 differences = sum(a != b for a, b in zip(actual, expected))
                 if differences:
@@ -157,7 +160,7 @@ def mealybug(selected=None, scanline=None, trace_target=None):
                 else:
                     passed += 1
                     print(f"PASS {target} {name}", flush=True)
-            except (OSError, ValueError, zlib.error, struct.error) as error:
+            except (OSError, ValueError, zlib.error, struct.error, subprocess.CalledProcessError) as error:
                 print(f"ERROR {target} {name} ({error})", flush=True)
 
     print(f"Mealybug DMG: {passed}/{total} exact matches", flush=True)

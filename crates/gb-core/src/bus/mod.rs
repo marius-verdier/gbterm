@@ -8,7 +8,7 @@ use crate::{
     cartridge::Cartridge,
     gameboy::DmgRevision,
     joypad::{Button, Joypad},
-    ppu::Ppu,
+    ppu::{DmgDisplay, Ppu},
     serial::Serial,
     timer::Timer,
 };
@@ -102,7 +102,11 @@ impl Bus {
         }
     }
 
-    pub(crate) fn after_boot(cartridge: Cartridge, revision: DmgRevision) -> Self {
+    pub(crate) fn after_boot(
+        cartridge: Cartridge,
+        revision: DmgRevision,
+        display: DmgDisplay,
+    ) -> Self {
         let mut bus = Self::new(cartridge);
         let (divider, serial_clock, ly, dot) = match revision {
             DmgRevision::Dmg0 => (0x182C, 0x02C, 145, 200),
@@ -111,7 +115,7 @@ impl Bus {
         bus.timer = Timer::from_divider(divider);
         bus.serial = Serial::with_clock_phase(serial_clock);
         bus.apu = Apu::after_boot();
-        bus.ppu = Ppu::after_boot(ly, dot);
+        bus.ppu = Ppu::after_boot(ly, dot, display);
         bus.load_boot_logo(revision);
         bus.joypad.write(0);
         bus.dma = 0xFF;
@@ -495,7 +499,7 @@ mod tests {
         for revision in [DmgRevision::Dmg0, DmgRevision::DmgAbc] {
             let mut rom = crate::cartridge::test_utils::make_test_rom();
             rom[0x104] = 0xCE;
-            let bus = Bus::after_boot(Cartridge::new(rom).unwrap(), revision);
+            let bus = Bus::after_boot(Cartridge::new(rom).unwrap(), revision, DmgDisplay::CpuB);
             assert_eq!(&bus.vram[0x10..0x18], &[0xF0, 0, 0xF0, 0, 0xFC, 0, 0xFC, 0]);
             assert_eq!(bus.read8(0x9904), 1);
             assert_eq!(bus.read8(0x992F), 24);

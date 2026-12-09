@@ -1,3 +1,4 @@
+use crate::ppu::DmgDisplay;
 use crate::{bus::Bus, cartridge::Cartridge, cpu::Cpu, joypad::Button};
 
 /// Original Game Boy revisions with distinct post-boot state.
@@ -18,11 +19,19 @@ impl GameBoy {
     }
 
     pub fn with_dmg_revision(cartridge: Cartridge, revision: DmgRevision) -> Self {
+        Self::with_dmg_hardware(cartridge, revision, DmgDisplay::default())
+    }
+
+    pub fn with_dmg_hardware(
+        cartridge: Cartridge,
+        revision: DmgRevision,
+        display: DmgDisplay,
+    ) -> Self {
         let header = cartridge.header();
         let zero_checksum = header.stored_checksum == 0 && header.checksum_valid();
         Self {
             cpu: Cpu::after_boot(revision, zero_checksum),
-            bus: Bus::after_boot(cartridge, revision),
+            bus: Bus::after_boot(cartridge, revision, display),
         }
     }
 

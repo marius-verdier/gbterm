@@ -40,6 +40,22 @@ pub struct PpuTickResult {
     pub render_scanline: bool,
 }
 
+/// Observable LCD output timing on the two DMGs photographed by Mealybug.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DmgDisplay {
+    #[default]
+    CpuB,
+    Blob,
+}
+
+struct LcdPixel {
+    x: u8,
+    bg_color: u8,
+    obj: Option<ObjPixel>,
+    bg_enabled: bool,
+    overlap_palette: Option<u8>,
+}
+
 pub struct Ppu {
     lcdc: u8,
     stat: u8,
@@ -60,6 +76,12 @@ pub struct Ppu {
     dot: u16,
     stat_irq_line: bool,
 
+    display: DmgDisplay,
+    lcd_pixel: Option<LcdPixel>,
+    bgp_written: bool,
+    emitted_since_bgp_write: bool,
+    window_x_match: bool,
+    window_startup_wait: u8,
     framebuffer: [u8; 160 * 144],
     window_line: u8,
     window_y_triggered: bool,
@@ -83,8 +105,6 @@ pub struct Ppu {
     fetching_window: bool,
 
     mode3_finished: bool,
-
-    bg_line_color_ids: [u8; 160],
 
     line_sprites: Vec<Sprite>,
     next_sprite_index: usize,
@@ -133,6 +153,12 @@ impl Ppu {
             dot: 0,
             stat_irq_line: false,
 
+            display: DmgDisplay::default(),
+            lcd_pixel: None,
+            bgp_written: false,
+            emitted_since_bgp_write: false,
+            window_x_match: false,
+            window_startup_wait: 0,
             framebuffer: [0; 160 * 144],
             window_line: 0,
             window_y_triggered: false,
@@ -156,8 +182,6 @@ impl Ppu {
             fetching_window: false,
 
             mode3_finished: false,
-
-            bg_line_color_ids: [0; 160],
 
             line_sprites: Vec::with_capacity(10),
             next_sprite_index: 0,
@@ -186,8 +210,9 @@ impl Ppu {
         }
     }
 
-    pub(crate) fn after_boot(ly: u8, dot: u16) -> Self {
+    pub(crate) fn after_boot(ly: u8, dot: u16, display: DmgDisplay) -> Self {
         let mut ppu = Self::new();
+        ppu.display = display;
         ppu.lcdc = 0x91;
         ppu.bgp = 0xFC;
         ppu.obp0 = 0xFF;
@@ -212,6 +237,8 @@ impl Ppu {
 
         self.fetcher_first_pass = true;
         self.pixel_x = 0;
+        self.window_x_match = false;
+        self.window_startup_wait = 0;
         self.startup_ticks = 0;
         self.pixels_to_discard = 0;
         self.fine_scroll_counter = Some(0);
@@ -306,6 +333,9 @@ impl Ppu {
         debug_assert!(self.dot < 80);
 
         if self.dot == 0 {
+            self.bgp_written = false;
+            self.emitted_since_bgp_write = false;
+
             self.line_sprites.clear();
         }
 
@@ -453,11 +483,7 @@ impl Ppu {
             return;
         }
 
-        if self.fetching_window
-            && self.lcdc & 0x20 == 0
-            && self.fetcher_step == FetcherStep::Tile
-            && self.fetcher_ticks == 0
-        {
+        if self.fetching_window && self.lcdc & 0x20 == 0 && self.fetcher_step == FetcherStep::Tile {
             // The fetcher samples WIN_EN at the start of a tile. Pixels already
             // in the FIFO still reach the LCD before the first background tile.
             self.fetching_window = false;
@@ -523,6 +549,10 @@ impl Ppu {
             self.start_window_fetch();
         }
 
+        if self.window_startup_wait > 0 {
+            self.window_startup_wait -= 1;
+            return None;
+        }
         if self.startup_ticks < BG_STARTUP_DOTS {
             self.startup_ticks += 1;
         }
@@ -554,11 +584,6 @@ impl Ppu {
             && self.bg_fifo.len() == 8;
         let slip = window_match && (second_window_match || self.lcdc & 0x20 == 0);
         let fetched_color_id = if slip { 0 } else { self.bg_fifo.pop_front()? };
-        let color_id = if self.lcdc & 0x01 != 0 {
-            fetched_color_id
-        } else {
-            0
-        };
 
         // Fine scrolling and a window that starts off-screen discard FIFO pixels.
         if self.pixels_to_discard > 0 {
@@ -572,9 +597,12 @@ impl Ppu {
 
         let x = self.pixel_x;
         let obj_pixel = self.obj_fifo.pop_front().flatten();
+        // The WX comparison is captured before the next visible pixel.
+        // A register write between capture and window startup preserves the hit.
+        self.window_x_match = self.pixel_x + 1 + WINDOW_X_OFFSET == self.wx;
         self.pixel_x += 1;
 
-        Some((x, color_id, obj_pixel))
+        Some((x, fetched_color_id, obj_pixel))
     }
 
     fn should_start_window_fetch(&self) -> bool {
@@ -582,11 +610,7 @@ impl Ppu {
             return false;
         }
 
-        if self.lcdc & 0x20 == 0
-            || self.lcdc & 0x01 == 0
-            || !self.window_y_triggered
-            || self.wx > 166
-        {
+        if self.lcdc & 0x20 == 0 || self.lcdc & 0x01 == 0 || !self.window_y_triggered {
             return false;
         }
 
@@ -596,11 +620,27 @@ impl Ppu {
             let start = BG_STARTUP_DOTS - 8;
             self.wx < WINDOW_X_OFFSET && self.startup_ticks.checked_sub(start) == Some(self.wx)
         } else {
-            self.pixels_to_discard == 0 && self.pixel_x + WINDOW_X_OFFSET == self.wx
+            self.pixels_to_discard == 0
+                && if self.pixel_x == 0 {
+                    self.wx == WINDOW_X_OFFSET
+                } else {
+                    self.window_x_match
+                }
         }
     }
 
     fn start_window_fetch(&mut self) {
+        // A hidden WX match reaches the fetcher on the next dot. At WX=0
+        // the counter is still parked. A nonzero fine scroll holds off its
+        // first clock until the match and release of the SCX gate.
+        self.window_startup_wait = 0;
+        if self.startup_ticks < BG_STARTUP_DOTS {
+            self.window_startup_wait = 1;
+            let fine_scroll = self.scx & 7;
+            if self.wx == 0 && fine_scroll != 0 {
+                self.window_startup_wait += fine_scroll + 1;
+            }
+        }
         self.fetching_window = true;
         self.fine_scroll_counter = None;
         self.fetcher_first_pass = false;
@@ -614,7 +654,11 @@ impl Ppu {
         self.fetched_low = 0;
         self.fetched_high = 0;
 
-        self.pixels_to_discard = WINDOW_X_OFFSET.saturating_sub(self.wx);
+        self.pixels_to_discard = if self.startup_ticks < BG_STARTUP_DOTS {
+            WINDOW_X_OFFSET.saturating_sub(self.wx)
+        } else {
+            0
+        };
     }
 
     fn sample_window_y(&mut self) {
@@ -746,11 +790,21 @@ impl Ppu {
                 if (self.lcdc ^ value) & 1 != 0 {
                     self.record_scanline_event(ScanlineEvent::BackgroundEnable(value & 1 != 0));
                 }
+                if let Some(pixel) = &mut self.lcd_pixel {
+                    // Before column zero the LCD has yet to sample this line.
+                    // CPU B also passes a rising BG enable to the pending column.
+                    if pixel.x == 0 || (self.display == DmgDisplay::CpuB && value & 1 != 0) {
+                        pixel.bg_enabled = value & 1 != 0;
+                    }
+                }
                 self.lcdc = value;
 
                 if !self.lcd_enabled() {
                     self.ly = 0;
                     self.dot = 0;
+                    self.lcd_pixel = None;
+                    self.bgp_written = false;
+                    self.emitted_since_bgp_write = false;
 
                     self.window_line = 0;
                     self.window_y_triggered = false;
@@ -776,7 +830,17 @@ impl Ppu {
 
             0xFF45 => self.lyc = value,
 
-            0xFF47 => self.bgp = value,
+            0xFF47 => {
+                if self.bgp_written
+                    && self.emitted_since_bgp_write
+                    && let Some(pixel) = &mut self.lcd_pixel
+                {
+                    pixel.overlap_palette = Some(self.bgp | value);
+                }
+                self.bgp_written = true;
+                self.emitted_since_bgp_write = false;
+                self.bgp = value;
+            }
             0xFF48 => self.obp0 = value,
             0xFF49 => self.obp1 = value,
             0xFF4A => self.wy = value,
@@ -795,27 +859,22 @@ impl Ppu {
             return result;
         }
 
+        if let Some(pixel) = self.lcd_pixel.take() {
+            self.emit_lcd_pixel(pixel);
+        }
         if self.dot.is_multiple_of(4) {
             self.sample_window_y();
         }
         let previous_mode = self.current_mode();
         if self.current_mode() == PpuMode::Drawing {
             if let Some((x, color_id, obj_pixel)) = self.tick_bg_pipeline(vram) {
-                self.bg_line_color_ids[x as usize] = color_id;
-
-                let bg_shade = self.bg_palette_color(color_id);
-
-                let shade = match obj_pixel {
-                    Some(obj) if !obj.behind_bg || color_id == 0 => {
-                        let palette = if obj.use_obp1 { self.obp1 } else { self.obp0 };
-                        let shift = obj.color_id * 2;
-
-                        (palette >> shift) & 0b11
-                    }
-
-                    _ => bg_shade,
-                };
-                self.set_pixel(x, self.ly, shade);
+                self.lcd_pixel = Some(LcdPixel {
+                    x,
+                    bg_color: color_id,
+                    obj: obj_pixel,
+                    bg_enabled: self.lcdc & 1 != 0,
+                    overlap_palette: None,
+                });
             }
 
             if self.pixel_x == 160 {
@@ -908,10 +967,17 @@ impl Ppu {
                 && self.current_mode() == PpuMode::OamScan)
     }
 
-    fn bg_palette_color(&self, color_id: u8) -> u8 {
-        let shift = color_id * 2;
-
-        (self.bgp >> shift) & 0b11
+    fn emit_lcd_pixel(&mut self, pixel: LcdPixel) {
+        let bg_color = if pixel.bg_enabled { pixel.bg_color } else { 0 };
+        let (palette, color) = match pixel.obj {
+            Some(obj) if !obj.behind_bg || bg_color == 0 => (
+                if obj.use_obp1 { self.obp1 } else { self.obp0 },
+                obj.color_id,
+            ),
+            _ => (pixel.overlap_palette.unwrap_or(self.bgp), bg_color),
+        };
+        self.emitted_since_bgp_write = true;
+        self.set_pixel(pixel.x, self.ly, (palette >> (2 * color)) & 3);
     }
 
     fn set_pixel(&mut self, x: u8, y: u8, shade: u8) {
@@ -1381,7 +1447,7 @@ mod tests {
 
     #[test]
     fn fifo_drives_mode3_end() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1420,7 +1486,7 @@ mod tests {
 
     #[test]
     fn fifo_scx_penalty_delays_real_hblank() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let oam = [0; 0xA0];
 
@@ -1452,7 +1518,7 @@ mod tests {
 
     #[test]
     fn caches_visible_sprites_when_mode3_starts() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1481,7 +1547,7 @@ mod tests {
 
     #[test]
     fn mode3_cache_contains_at_most_ten_sprites() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1505,7 +1571,7 @@ mod tests {
 
     #[test]
     fn obj_fifo_renders_sprite_pixel() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let mut vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1538,7 +1604,7 @@ mod tests {
 
     #[test]
     fn obj_fifo_respects_bg_priority() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let mut vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1755,7 +1821,7 @@ mod tests {
 
     #[test]
     fn oam_scan_selects_one_entry_every_two_dots() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 
@@ -1790,7 +1856,7 @@ mod tests {
 
     #[test]
     fn oam_scan_does_not_read_future_entries() {
-        let mut ppu = Ppu::after_boot(0, 0);
+        let mut ppu = Ppu::after_boot(0, 0, DmgDisplay::CpuB);
         let vram = [0u8; 0x2000];
         let mut oam = [0u8; 0xA0];
 

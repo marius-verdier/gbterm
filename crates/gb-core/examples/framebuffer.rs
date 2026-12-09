@@ -1,4 +1,8 @@
-use gb_core::{cartridge::Cartridge, gameboy::GameBoy};
+use gb_core::{
+    cartridge::Cartridge,
+    gameboy::{DmgRevision, GameBoy},
+    ppu::DmgDisplay,
+};
 use std::{env, fs, num::NonZeroU32, path::Path, process::ExitCode};
 
 const MAX_CYCLES: u32 = 8 * 4_194_304;
@@ -8,9 +12,9 @@ enum Capture {
     Breakpoint,
 }
 
-fn load(rom: &Path, reference: &Path) -> Result<(GameBoy, Vec<u8>), String> {
+fn load(rom: &Path, reference: &Path, display: DmgDisplay) -> Result<(GameBoy, Vec<u8>), String> {
     let cart = Cartridge::from_rom_file(rom).map_err(|error| format!("ROM: {error}"))?;
-    let game_boy = GameBoy::new(cart);
+    let game_boy = GameBoy::with_dmg_hardware(cart, DmgRevision::DmgAbc, display);
     let expected = fs::read(reference)
         .map_err(|error| format!("reference {}: {error}", reference.display()))?;
     if expected.len() != game_boy.framebuffer().len() || expected.iter().any(|&shade| shade > 3) {
@@ -53,8 +57,10 @@ fn usage() -> ExitCode {
     } else {
         ""
     };
-    eprintln!("Usage: framebuffer ROM REFERENCE.shades FRAME|breakpoint{scanline}");
-    eprintln!("       framebuffer --capture-breakpoint ROM OUTPUT.shades");
+    eprintln!(
+        "Usage: framebuffer [--display cpu-b|blob] ROM REFERENCE.shades FRAME|breakpoint{scanline}"
+    );
+    eprintln!("       framebuffer [--display cpu-b|blob] --capture-breakpoint ROM OUTPUT.shades");
     ExitCode::from(2)
 }
 
@@ -81,24 +87,32 @@ fn print_scanline_trace(game_boy: &GameBoy, expected: &[u8], ly: u8) {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
-    if let [flag, rom, output] = arguments.as_slice()
+    let (display, arguments, profile) = match arguments.as_slice() {
+        [flag, model, rest @ ..] if flag == "--display" => match model.to_str() {
+            Some("cpu-b") => (DmgDisplay::CpuB, rest, "DMG-CPU B"),
+            Some("blob") => (DmgDisplay::Blob, rest, "DMG-blob"),
+            _ => return usage(),
+        },
+        rest => (DmgDisplay::default(), rest, "dmg-abc"),
+    };
+    if let [flag, rom, output] = arguments
         && flag == "--capture-breakpoint"
     {
         let path = Path::new(rom);
         let result = Cartridge::from_rom_file(path)
             .map_err(|error| error.to_string())
             .and_then(|cart| {
-                let mut game_boy = GameBoy::new(cart);
+                let mut game_boy = GameBoy::with_dmg_hardware(cart, DmgRevision::DmgAbc, display);
                 run_until(&mut game_boy, Capture::Breakpoint)?;
                 fs::write(output, game_boy.framebuffer()).map_err(|error| error.to_string())
             });
         if let Err(error) = result {
-            eprintln!("ERROR dmg-abc {} ({error})", path.display());
+            eprintln!("ERROR {profile} {} ({error})", path.display());
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
     }
-    let [rom, reference, capture, extra @ ..] = arguments.as_slice() else {
+    let [rom, reference, capture, extra @ ..] = arguments else {
         return usage();
     };
     #[cfg(feature = "scanline-trace")]
@@ -133,10 +147,10 @@ fn main() -> ExitCode {
         None => return ExitCode::from(2),
     };
     let rom = Path::new(rom);
-    let (mut game_boy, expected) = match load(rom, Path::new(reference)) {
+    let (mut game_boy, expected) = match load(rom, Path::new(reference), display) {
         Ok(fixtures) => fixtures,
         Err(error) => {
-            eprintln!("ERROR dmg-abc {} ({error})", rom.display());
+            eprintln!("ERROR {profile} {} ({error})", rom.display());
             return ExitCode::from(2);
         }
     };
@@ -166,7 +180,7 @@ fn main() -> ExitCode {
     match result {
         Ok(0) => {
             println!(
-                "PASS dmg-abc {} ({})",
+                "PASS {profile} {} ({})",
                 rom.display(),
                 capture.to_string_lossy()
             );
@@ -174,13 +188,13 @@ fn main() -> ExitCode {
         }
         Ok(mismatches) => {
             eprintln!(
-                "FAIL dmg-abc {} (framebuffer differs at {mismatches} pixels)",
+                "FAIL {profile} {} (framebuffer differs at {mismatches} pixels)",
                 rom.display()
             );
             ExitCode::FAILURE
         }
         Err(error) => {
-            eprintln!("TIMEOUT dmg-abc {} ({error})", rom.display());
+            eprintln!("TIMEOUT {profile} {} ({error})", rom.display());
             ExitCode::from(2)
         }
     }

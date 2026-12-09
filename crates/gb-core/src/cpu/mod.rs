@@ -79,30 +79,16 @@ impl Cpu {
             self.tcycle(bus);
             return;
         }
-        if matches!(address, 0xFF42 | 0xFF43 | 0xFF47..=0xFF4B) {
-            // The PPU register write strobe opens at T3 of this M-cycle.
+        let live_lcdc_write = address == 0xFF40 && bus.read8(address) & value & 0x80 != 0;
+        if live_lcdc_write || matches!(address, 0xFF42 | 0xFF43 | 0xFF47..=0xFF4B) {
+            // CUPA opens the PPU register latches at T3. Pixel output can
+            // sample this write between the shifter and the LCD.
             self.tcycle(bus);
             self.tcycle(bus);
             bus.cpu_write8(address, value);
             self.tcycle(bus);
             self.tcycle(bus);
             return;
-        }
-        if address == 0xFF40 {
-            let old = bus.read8(address);
-            if old & value & 0x80 != 0 {
-                self.tcycle(bus);
-                // The DMG's display samples a rising BG enable a T-cycle
-                // before the full LCDC write takes effect.
-                if (value & !old) & 1 != 0 {
-                    bus.cpu_write8(address, old | 1);
-                }
-                self.tcycle(bus);
-                bus.cpu_write8(address, value);
-                self.tcycle(bus);
-                self.tcycle(bus);
-                return;
-            }
         }
         self.mcycle(bus);
         bus.cpu_write8(address, value);
