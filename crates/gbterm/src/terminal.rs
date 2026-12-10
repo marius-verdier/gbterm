@@ -33,11 +33,13 @@ const SHORTCUTS: &str = "Tab / Shift+Tab Focus  Esc / Ctrl-C Quit";
 const MIN_PANE_COLUMNS: usize = 36;
 const CONTROL_COLUMNS: usize = 32;
 const CONTROL_ROWS: usize = 3;
+const COMPACT_CONTROL_WIDTH: usize = 8;
 
 struct Control {
     key: KeyCode,
     button: Button,
     label: &'static str,
+    compact_label: Option<&'static str>,
     column: usize,
     row: usize,
 }
@@ -47,6 +49,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Up,
         button: Button::Up,
         label: "[Up]",
+        compact_label: None,
         column: 7,
         row: 0,
     },
@@ -54,6 +57,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Char('x'),
         button: Button::A,
         label: "[A:X]",
+        compact_label: None,
         column: 22,
         row: 0,
     },
@@ -61,6 +65,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Left,
         button: Button::Left,
         label: "[Left]",
+        compact_label: None,
         column: 0,
         row: 1,
     },
@@ -68,6 +73,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Down,
         button: Button::Down,
         label: "[Down]",
+        compact_label: None,
         column: 7,
         row: 1,
     },
@@ -75,6 +81,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Right,
         button: Button::Right,
         label: "[Right]",
+        compact_label: None,
         column: 14,
         row: 1,
     },
@@ -82,6 +89,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Char('z'),
         button: Button::B,
         label: "[B:Z]",
+        compact_label: None,
         column: 22,
         row: 1,
     },
@@ -89,6 +97,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Backspace,
         button: Button::Select,
         label: "[Select:Backspace]",
+        compact_label: Some("[Select]"),
         column: 0,
         row: 2,
     },
@@ -96,6 +105,7 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Enter,
         button: Button::Start,
         label: "[Start:Enter]",
+        compact_label: Some("[Start]"),
         column: 19,
         row: 2,
     },
@@ -126,12 +136,6 @@ pub fn play(game: &mut GameBoy, mute: bool) -> io::Result<()> {
         let renderer = scope.spawn(|| {
             let mut display = Display::new(size, None, Pane::GameBoy);
             for screen in updates {
-                if screen.size != (display.columns as u16, display.rows as u16)
-                    || display.warning != screen.warning
-                    || (!display.split && display.focus != screen.focus)
-                {
-                    display = Display::new(screen.size, screen.warning.clone(), screen.focus);
-                }
                 display.draw(&mut session.output, &screen)?;
             }
             io::Result::Ok(())
@@ -443,6 +447,7 @@ struct Display {
     explorer_column: Option<usize>,
     footer_start: usize,
     controls_start: usize,
+    compact_control_columns: Option<usize>,
     width: usize,
     height: usize,
     previous: Vec<u8>,
@@ -466,7 +471,11 @@ impl Display {
         };
         let footer_rows = 1 + usize::from(warning.is_some());
         let footer_start = rows.saturating_sub(footer_rows).max(1).min(rows);
-        let controls_start = footer_start.saturating_sub(CONTROL_ROWS).max(1);
+        let compact_control_columns =
+            (game_columns < CONTROL_COLUMNS).then(|| (game_columns / COMPACT_CONTROL_WIDTH).max(1));
+        let control_rows = compact_control_columns
+            .map_or(CONTROL_ROWS, |columns| CONTROLS.len().div_ceil(columns));
+        let controls_start = footer_start.saturating_sub(control_rows).max(1);
         let max_height = (controls_start - 1).min(SCREEN_HEIGHT / 2);
         let width = game_columns.min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2));
         let height = (width * (SCREEN_HEIGHT / 2)).div_ceil(SCREEN_WIDTH);
@@ -480,6 +489,7 @@ impl Display {
             explorer_column,
             footer_start,
             controls_start,
+            compact_control_columns,
             width,
             height,
             previous: vec![u8::MAX; width * height],
@@ -490,6 +500,12 @@ impl Display {
     }
 
     fn draw(&mut self, terminal: &mut Stdout, screen: &Screen) -> io::Result<()> {
+        if screen.size != (self.columns as u16, self.rows as u16)
+            || self.warning != screen.warning
+            || (!self.split && self.focus != screen.focus)
+        {
+            *self = Self::new(screen.size, screen.warning.clone(), screen.focus);
+        }
         self.output.clear();
         if self.clear {
             queue!(self.output, ResetColor, Clear(ClearType::All))?;
@@ -533,17 +549,29 @@ impl Display {
         }
 
         let held = screen.held;
-        let control_left = self.game_columns.saturating_sub(CONTROL_COLUMNS) / 2;
+        let control_width = self
+            .compact_control_columns
+            .map_or(CONTROL_COLUMNS, |columns| columns * COMPACT_CONTROL_WIDTH);
+        let control_left = self.game_columns.saturating_sub(control_width) / 2;
         for (index, control) in CONTROLS.into_iter().enumerate() {
-            let x = control_left + control.column;
-            let y = self.controls_start + control.row;
+            let (column, row, label) = if let Some(columns) = self.compact_control_columns {
+                (
+                    (index % columns) * COMPACT_CONTROL_WIDTH,
+                    index / columns,
+                    control.compact_label.unwrap_or(control.label),
+                )
+            } else {
+                (control.column, control.row, control.label)
+            };
+            let x = control_left + column;
+            let y = self.controls_start + row;
             if x >= self.game_columns
                 || y >= self.footer_start
                 || (!self.clear && held[index] == self.held[index])
             {
                 continue;
             }
-            let label = &control.label[..control.label.len().min(self.game_columns - x)];
+            let label = &label[..label.len().min(self.game_columns - x)];
             draw_label(&mut self.output, x, y, label, held[index])?;
         }
         self.held = held;

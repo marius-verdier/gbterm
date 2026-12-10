@@ -3,13 +3,15 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, kill_process};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::pty::{grantpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
 
 struct Terminal {
@@ -27,13 +29,17 @@ impl Terminal {
         rom[0x150..0x150 + program.len()].copy_from_slice(program);
         fs::write(&rom_path, rom).unwrap();
 
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        // OpenOptions opens both ends with close-on-exec set.
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .custom_flags(OFlags::NOCTTY.bits() as i32);
+        let master = options.open("/dev/ptmx").unwrap();
         grantpt(&master).unwrap();
         unlockpt(&master).unwrap();
         let name = ptsname(&master, Vec::new()).unwrap();
-        let slave = OpenOptions::new()
-            .read(true)
-            .write(true)
+        let slave = options
             .open(Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())))
             .unwrap();
         tcsetwinsize(&slave, winsize(100, 24)).unwrap();
@@ -47,7 +53,7 @@ impl Terminal {
             .unwrap();
         let mut terminal = Self {
             child,
-            master: master.into(),
+            master,
             pending: Vec::new(),
         };
         terminal.expect(b"\x1b[?u\x1b[c");
@@ -171,13 +177,20 @@ fn pane_focus_releases_game_input_and_keeps_the_game_running() {
     terminal.expect(b"\x1b[38;2;170;170;170m");
     terminal.expect(b"\x1b[38;2;255;255;255m");
 
-    terminal.send(b"\x1b[120;1:3u\x1b[120;1:1u"); // Release and press X in Explorer.
-    terminal.expect(b"\x1b[38;2;170;170;170m");
-    let output = terminal.expect(b"\x1b[38;2;255;255;255m");
+    // Return with X still held. The keyboard stream processes X before Shift+Tab.
+    terminal.send(b"\x1b[120;1:3u\x1b[120;1:1u\x1b[9;2:1u\x1b[9;2:3u");
+    let output = terminal.expect(b"\x1b[7mGame Boy\x1b[27m");
     assert!(!String::from_utf8_lossy(&output).contains("\x1b[7m[A:X]"));
 
-    terminal.send(b"\x1b[9;2:1u\x1b[9;2:3u"); // Shift+Tab
-    terminal.expect(b"\x1b[7mGame Boy\x1b[27m");
+    // Check a fresh draw after the focus change instead of reusing queued pixels.
+    terminal.resize(98, 24);
+    terminal.expect(b"\x1b[2J");
+    let output = terminal.expect(b"[Start:Enter]");
+    let redraw = String::from_utf8_lossy(&output);
+    assert!(redraw.contains("[A:X]"));
+    assert!(!redraw.contains("\x1b[7m[A:X]"));
+    terminal.expect(b"\x1b[38;2;170;170;170m");
+    terminal.expect(b"\x1b[38;2;255;255;255m");
     terminal.send(b"\x1b[Z"); // Legacy Shift+Tab encoding
     terminal.expect(b"\x1b[7mExplorer\x1b[27m");
     terminal.send(b"\x1b[9;1:1u");
@@ -196,6 +209,22 @@ fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
     let narrow = String::from_utf8_lossy(&output);
     assert!(narrow.contains("Game Boy"));
     assert!(!narrow.contains("Explorer"));
+
+    terminal.resize(22, 24);
+    terminal.expect(b"\x1b[2J");
+    let output = terminal.expect(b"[Start]");
+    let compact = String::from_utf8_lossy(&output);
+    for label in [
+        "[Up]", "[Left]", "[Down]", "[Right]", "[A:X]", "[B:Z]", "[Select]",
+    ] {
+        assert!(
+            compact.contains(label),
+            "{label} missing from the compact controls"
+        );
+    }
+    terminal.send(b"\x1b[120;1:1u");
+    terminal.expect(b"\x1b[7m[A:X]\x1b[27m");
+    terminal.send(b"\x1b[120;1:3u");
 
     terminal.send(b"\x1b[9;1:1u");
     terminal.expect(b"\x1b[2J");
