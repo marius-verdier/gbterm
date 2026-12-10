@@ -29,27 +29,36 @@ const KEYBOARD_FLAGS: KeyboardEnhancementFlags =
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         .union(KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
         .union(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES);
-const SHORTCUTS: &[&str] = &["Tab / Shift+Tab Focus", "Esc / Ctrl-C Quit"];
-const KEY_HINTS: &[&str] = &[
-    "Arrows D-pad",
-    "X A",
-    "Z B",
-    "Backspace Select",
-    "Enter Start",
-];
+const SHORTCUTS: &[&str] = &["Tab/Shift+Tab Focus", "Esc/Ctrl-C Quit"];
 const MIN_PANE_COLUMNS: usize = 36;
 const CONTROL_COLUMNS: usize = 32;
 const CONTROL_ROWS: usize = 4;
 const MIN_BEZEL_SCREEN_ROWS: usize = 12;
-const COMPACT_CONTROL_WIDTH: usize = 8;
+const COMPACT_CONTROL_WIDTH: usize = 5;
+const MIN_COMPACT_SCREEN_ROWS: usize = 2;
 
 struct Control {
     key: KeyCode,
     button: Button,
     label: &'static str,
     compact_label: &'static str,
+    hint: Option<&'static str>,
     column: usize,
     row: usize,
+}
+
+impl Control {
+    fn key_hint(&self) -> Option<String> {
+        let button = self.hint?;
+        let key = match self.key {
+            KeyCode::Up => "Arrows".to_owned(),
+            KeyCode::Backspace => "Backspace".to_owned(),
+            KeyCode::Enter => "Enter".to_owned(),
+            KeyCode::Char(key) => key.to_ascii_uppercase().to_string(),
+            key => key.to_string(),
+        };
+        Some(format!("{key} {button}"))
+    }
 }
 
 const CONTROLS: [Control; 8] = [
@@ -57,7 +66,8 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Up,
         button: Button::Up,
         label: "▲",
-        compact_label: "[Up]",
+        compact_label: "▲",
+        hint: Some("D-pad"),
         column: 5,
         row: 0,
     },
@@ -66,6 +76,7 @@ const CONTROLS: [Control; 8] = [
         button: Button::A,
         label: "(A)",
         compact_label: "(A)",
+        hint: Some("A"),
         column: 25,
         row: 0,
     },
@@ -73,7 +84,8 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Left,
         button: Button::Left,
         label: "◀",
-        compact_label: "[Left]",
+        compact_label: "◀",
+        hint: None,
         column: 4,
         row: 1,
     },
@@ -81,7 +93,8 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Down,
         button: Button::Down,
         label: "▼",
-        compact_label: "[Down]",
+        compact_label: "▼",
+        hint: None,
         column: 5,
         row: 2,
     },
@@ -89,7 +102,8 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Right,
         button: Button::Right,
         label: "▶",
-        compact_label: "[Right]",
+        compact_label: "▶",
+        hint: None,
         column: 6,
         row: 1,
     },
@@ -98,6 +112,7 @@ const CONTROLS: [Control; 8] = [
         button: Button::B,
         label: "(B)",
         compact_label: "(B)",
+        hint: Some("B"),
         column: 20,
         row: 1,
     },
@@ -105,7 +120,8 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Backspace,
         button: Button::Select,
         label: "[Select]",
-        compact_label: "[Select]",
+        compact_label: "Sel",
+        hint: Some("Select"),
         column: 8,
         row: 3,
     },
@@ -113,7 +129,8 @@ const CONTROLS: [Control; 8] = [
         key: KeyCode::Enter,
         button: Button::Start,
         label: "[Start]",
-        compact_label: "[Start]",
+        compact_label: "Start",
+        hint: Some("Start"),
         column: 18,
         row: 3,
     },
@@ -489,10 +506,12 @@ impl GameLayout {
         let content = pane.inside();
         let has_bezel = content.width >= CONTROL_COLUMNS
             && content.height >= CONTROL_ROWS + 2 + MIN_BEZEL_SCREEN_ROWS;
-        let compact_columns = (!has_bezel).then(|| (content.width / COMPACT_CONTROL_WIDTH).max(1));
+        let compact_columns =
+            (!has_bezel).then(|| (content.width / COMPACT_CONTROL_WIDTH).clamp(1, CONTROLS.len()));
         let control_rows =
             compact_columns.map_or(CONTROL_ROWS, |columns| CONTROLS.len().div_ceil(columns));
-        let screen_rows = content.height.saturating_sub(control_rows);
+        let control_rows = control_rows.min(content.height.saturating_sub(MIN_COMPACT_SCREEN_ROWS));
+        let screen_rows = content.height - control_rows;
         let bezel_margin = 2 * usize::from(has_bezel);
         let max_height = screen_rows
             .saturating_sub(bezel_margin)
@@ -733,24 +752,36 @@ fn footer_lines(columns: usize, rows: usize, warning: Option<&str>) -> Vec<Strin
     if let Some(warning) = warning {
         footer.push(warning.chars().take(width).collect());
     }
-    for hints in [SHORTCUTS, KEY_HINTS] {
-        let mut line = String::new();
-        for hint in hints {
-            if !line.is_empty() && line.len() + 2 + hint.len() > width {
-                footer.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push_str("  ");
-            }
-            line.extend(hint.chars().take(width));
+    append_footer_hints(&mut footer, width, SHORTCUTS.iter().copied());
+    append_footer_hints(
+        &mut footer,
+        width,
+        CONTROLS.iter().filter_map(Control::key_hint),
+    );
+    // Give the bordered pane enough height for at least one image row.
+    footer.truncate((rows / 4).max(2).min(rows.saturating_sub(3)));
+    footer
+}
+
+fn append_footer_hints(
+    footer: &mut Vec<String>,
+    width: usize,
+    hints: impl IntoIterator<Item = impl AsRef<str>>,
+) {
+    let mut line = String::new();
+    for hint in hints {
+        let hint = hint.as_ref();
+        if !line.is_empty() && line.len() + 2 + hint.len() > width {
+            footer.push(std::mem::take(&mut line));
         }
         if !line.is_empty() {
-            footer.push(line);
+            line.push_str("  ");
         }
+        line.extend(hint.chars().take(width));
     }
-    // In short terminals, keep room for the screen and controls.
-    footer.truncate((rows / 4).max(1).min(rows.saturating_sub(1)));
-    footer
+    if !line.is_empty() {
+        footer.push(line);
+    }
 }
 
 enum Border {

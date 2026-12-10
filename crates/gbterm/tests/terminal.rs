@@ -193,7 +193,8 @@ fn pane_focus_releases_game_input_and_keeps_the_game_running() {
 
     // Return with X still held. The keyboard stream processes X before Shift+Tab.
     terminal.send(b"\x1b[120;1:3u\x1b[120;1:1u\x1b[9;2:1u\x1b[9;2:3u");
-    let output = terminal.expect("╔═ Game Boy ".as_bytes());
+    let mut output = terminal.expect("╔═ Game Boy ".as_bytes());
+    output.extend(terminal.expect(b"\x1b[0m"));
     assert!(!String::from_utf8_lossy(&output).contains("\x1b[7m(A)"));
 
     // Check a fresh draw after the focus change instead of reusing queued pixels.
@@ -219,10 +220,22 @@ fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
 
     terminal.resize(100, 15);
     terminal.expect(b"\x1b[2J");
-    let output = terminal.expect(b"[Start]");
+    terminal.expect(b"Enter Start");
+    let output = terminal.expect("▀".as_bytes());
     let compact = String::from_utf8_lossy(&output);
-    assert!(compact.contains("[Up]"));
+    assert!(compact.contains("▲"));
     assert!(!compact.contains("╭"));
+
+    terminal.resize(100, 7);
+    terminal.expect(b"\x1b[2J");
+    terminal.expect(b"Backspace Select");
+    terminal.expect(b"Enter Start");
+    terminal.expect("▀".as_bytes());
+
+    terminal.resize(40, 15);
+    terminal.expect(b"\x1b[2J");
+    terminal.expect(b"Backspace Select");
+    terminal.expect(b"Enter Start");
     terminal.expect("▀".as_bytes());
 
     terminal.resize(40, 24);
@@ -232,13 +245,19 @@ fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
     assert!(narrow.contains("Game Boy"));
     assert!(!narrow.contains("Explorer"));
 
+    for (columns, rows) in [(22, 8), (16, 12)] {
+        terminal.resize(columns, rows);
+        terminal.expect(b"\x1b[2J");
+        terminal.expect(b"Start");
+        terminal.expect("▀".as_bytes());
+    }
+
     terminal.resize(22, 24);
     terminal.expect(b"\x1b[2J");
-    let output = terminal.expect(b"[Start]");
+    terminal.expect(b"Enter Start");
+    let output = terminal.expect(b"Start");
     let compact = String::from_utf8_lossy(&output);
-    for label in [
-        "[Up]", "[Left]", "[Down]", "[Right]", "(A)", "(B)", "[Select]",
-    ] {
+    for label in ["▲", "◀", "▼", "▶", "(A)", "(B)", "Sel"] {
         assert!(
             compact.contains(label),
             "{label} missing from the compact controls"
@@ -250,7 +269,7 @@ fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
 
     terminal.send(b"\x1b[9;1:1u");
     terminal.expect(b"\x1b[2J");
-    let output = terminal.expect(b"Tab / Shift+Tab Focus");
+    let output = terminal.expect(b"Tab/Shift+Tab Focus");
     let narrow = String::from_utf8_lossy(&output);
     assert!(narrow.contains("╔═ Explorer "));
     assert!(!narrow.contains("Game Boy"));
