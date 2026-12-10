@@ -20,13 +20,16 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 ## Controls
 
-| Key | Game Boy button |
+The left pane shows the game and highlights held buttons. Tab or Shift+Tab switches between the Game Boy and Explorer panes. The game keeps running while Explorer has focus. In a narrow terminal, the focused pane takes the full width.
+
+| Key | Action |
 | --- | --- |
 | Arrow keys | D-pad |
 | X | A |
 | Z | B |
 | Enter | Start |
 | Backspace | Select |
+| Tab or Shift+Tab | Switch pane focus |
 | Esc or Ctrl+C | Quit gbterm |
 
 ## Save and resume

@@ -9,7 +9,8 @@ use crossterm::event::{
     PushKeyboardEnhancementFlags,
 };
 use crossterm::style::{
-    Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor, force_color_output,
+    Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
+    force_color_output,
 };
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
@@ -28,25 +29,91 @@ const KEYBOARD_FLAGS: KeyboardEnhancementFlags =
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         .union(KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
         .union(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES);
-const CONTROLS: [&str; 2] = [
-    "Arrows Move  X A  Z B  Enter Start",
-    "Backspace Select  Esc / Ctrl-C Quit",
+const SHORTCUTS: &str = "Tab / Shift+Tab Focus  Esc / Ctrl-C Quit";
+const MIN_PANE_COLUMNS: usize = 36;
+const CONTROL_COLUMNS: usize = 32;
+const CONTROL_ROWS: usize = 3;
+
+struct Control {
+    key: KeyCode,
+    button: Button,
+    label: &'static str,
+    column: usize,
+    row: usize,
+}
+
+const CONTROLS: [Control; 8] = [
+    Control {
+        key: KeyCode::Up,
+        button: Button::Up,
+        label: "[Up]",
+        column: 7,
+        row: 0,
+    },
+    Control {
+        key: KeyCode::Char('x'),
+        button: Button::A,
+        label: "[A:X]",
+        column: 22,
+        row: 0,
+    },
+    Control {
+        key: KeyCode::Left,
+        button: Button::Left,
+        label: "[Left]",
+        column: 0,
+        row: 1,
+    },
+    Control {
+        key: KeyCode::Down,
+        button: Button::Down,
+        label: "[Down]",
+        column: 7,
+        row: 1,
+    },
+    Control {
+        key: KeyCode::Right,
+        button: Button::Right,
+        label: "[Right]",
+        column: 14,
+        row: 1,
+    },
+    Control {
+        key: KeyCode::Char('z'),
+        button: Button::B,
+        label: "[B:Z]",
+        column: 22,
+        row: 1,
+    },
+    Control {
+        key: KeyCode::Backspace,
+        button: Button::Select,
+        label: "[Select:Backspace]",
+        column: 0,
+        row: 2,
+    },
+    Control {
+        key: KeyCode::Enter,
+        button: Button::Start,
+        label: "[Start:Enter]",
+        column: 19,
+        row: 2,
+    },
 ];
-const BUTTONS: [Button; 8] = [
-    Button::Right,
-    Button::Left,
-    Button::Up,
-    Button::Down,
-    Button::A,
-    Button::B,
-    Button::Start,
-    Button::Select,
-];
+type HeldButtons = [bool; CONTROLS.len()];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    GameBoy,
+    Explorer,
+}
 
 struct Screen {
     size: (u16, u16),
     pixels: [u8; SCREEN_WIDTH * SCREEN_HEIGHT],
     warning: Option<Arc<str>>,
+    held: HeldButtons,
+    focus: Pane,
 }
 
 pub fn play(game: &mut GameBoy, mute: bool) -> io::Result<()> {
@@ -57,14 +124,15 @@ pub fn play(game: &mut GameBoy, mute: bool) -> io::Result<()> {
     let (frames, updates) = mpsc::sync_channel::<Screen>(0);
     std::thread::scope(|scope| {
         let renderer = scope.spawn(|| {
-            let mut display = Display::new(size.0, size.1, None);
+            let mut display = Display::new(size, None, Pane::GameBoy);
             for screen in updates {
                 if screen.size != (display.columns as u16, display.rows as u16)
                     || display.warning != screen.warning
+                    || (!display.split && display.focus != screen.focus)
                 {
-                    display = Display::new(screen.size.0, screen.size.1, screen.warning);
+                    display = Display::new(screen.size, screen.warning.clone(), screen.focus);
                 }
-                display.draw(&mut session.output, &screen.pixels)?;
+                display.draw(&mut session.output, &screen)?;
             }
             io::Result::Ok(())
         });
@@ -105,6 +173,8 @@ fn emulate(
     }
 
     let mut needs_redraw = true;
+    let mut held = HeldButtons::default();
+    let mut focus = Pane::GameBoy;
     let mut clock = Instant::now();
     let mut cycles = 0;
     let mut discarded_cycles = 0;
@@ -154,6 +224,8 @@ fn emulate(
                 size,
                 pixels: *game.framebuffer(),
                 warning: warning.clone(),
+                held,
+                focus,
             };
             match frames.try_send(screen) {
                 Ok(()) => needs_redraw = false,
@@ -174,12 +246,20 @@ fn emulate(
         }
         match event::read()? {
             Event::Key(key) if is_quit(key) => break,
-            Event::Key(key) => update_button(game, key),
-            Event::FocusLost => {
-                for button in BUTTONS {
-                    game.release_button(button);
-                }
+            Event::Key(key) if switches_pane(key) => {
+                focus = match focus {
+                    Pane::GameBoy => {
+                        release_buttons(game, &mut held);
+                        Pane::Explorer
+                    }
+                    Pane::Explorer => Pane::GameBoy,
+                };
+                needs_redraw = true;
             }
+            Event::Key(key) if focus == Pane::GameBoy => {
+                needs_redraw |= update_button(game, &mut held, key);
+            }
+            Event::FocusLost => needs_redraw |= release_buttons(game, &mut held),
             Event::Resize(columns, rows) => {
                 size = (columns, rows);
                 needs_redraw = true;
@@ -197,24 +277,50 @@ fn is_quit(key: KeyEvent) -> bool {
                 && key.modifiers.contains(KeyModifiers::CONTROL)))
 }
 
-fn update_button(game: &mut GameBoy, key: KeyEvent) {
-    let button = match key.code {
-        KeyCode::Right => Button::Right,
-        KeyCode::Left => Button::Left,
-        KeyCode::Up => Button::Up,
-        KeyCode::Down => Button::Down,
-        KeyCode::Char('x' | 'X') => Button::A,
-        KeyCode::Char('z' | 'Z') => Button::B,
-        KeyCode::Enter => Button::Start,
-        KeyCode::Backspace => Button::Select,
-        _ => return,
+fn switches_pane(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+        && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+}
+
+fn update_button(game: &mut GameBoy, held: &mut HeldButtons, key: KeyEvent) -> bool {
+    let code = match key.code {
+        KeyCode::Char(character) => KeyCode::Char(character.to_ascii_lowercase()),
+        code => code,
+    };
+    let Some((index, control)) = CONTROLS
+        .into_iter()
+        .enumerate()
+        .find(|(_, control)| control.key == code)
+    else {
+        return false;
     };
 
-    match key.kind {
-        KeyEventKind::Press => game.press_button(button),
-        KeyEventKind::Release => game.release_button(button),
-        KeyEventKind::Repeat => {}
+    let pressed = match key.kind {
+        KeyEventKind::Press => true,
+        KeyEventKind::Release => false,
+        KeyEventKind::Repeat => return false,
+    };
+    if held[index] == pressed {
+        return false;
     }
+    held[index] = pressed;
+    if pressed {
+        game.press_button(control.button);
+    } else {
+        game.release_button(control.button);
+    }
+    true
+}
+
+fn release_buttons(game: &mut GameBoy, held: &mut HeldButtons) -> bool {
+    let released = std::mem::take(held);
+    for (was_held, control) in released.into_iter().zip(CONTROLS) {
+        if was_held {
+            game.release_button(control.button);
+        }
+    }
+    released.contains(&true)
 }
 
 struct Session {
@@ -331,46 +437,92 @@ struct Display {
     warning: Option<Arc<str>>,
     columns: usize,
     rows: usize,
+    split: bool,
+    focus: Pane,
+    game_columns: usize,
+    explorer_column: Option<usize>,
+    footer_start: usize,
+    controls_start: usize,
     width: usize,
     height: usize,
     previous: Vec<u8>,
+    held: HeldButtons,
     output: Vec<u8>,
     clear: bool,
 }
 
 impl Display {
-    fn new(columns: u16, rows: u16, warning: Option<Arc<str>>) -> Self {
-        let columns = usize::from(columns);
-        let rows = usize::from(rows);
-        let footer = CONTROLS.len() + usize::from(warning.is_some());
-        let max_height = rows.saturating_sub(footer).min(SCREEN_HEIGHT / 2);
-        let width = columns.min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2));
+    fn new(size: (u16, u16), warning: Option<Arc<str>>, focus: Pane) -> Self {
+        let (columns, rows) = (usize::from(size.0), usize::from(size.1));
+        let split = columns > MIN_PANE_COLUMNS * 2;
+        let (game_columns, explorer_column) = if split {
+            let left = (columns - 1) / 2;
+            (left, Some(left + 1))
+        } else {
+            match focus {
+                Pane::GameBoy => (columns, None),
+                Pane::Explorer => (0, Some(0)),
+            }
+        };
+        let footer_rows = 1 + usize::from(warning.is_some());
+        let footer_start = rows.saturating_sub(footer_rows).max(1).min(rows);
+        let controls_start = footer_start.saturating_sub(CONTROL_ROWS).max(1);
+        let max_height = (controls_start - 1).min(SCREEN_HEIGHT / 2);
+        let width = game_columns.min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2));
         let height = (width * (SCREEN_HEIGHT / 2)).div_ceil(SCREEN_WIDTH);
         Self {
             warning,
             columns,
             rows,
+            split,
+            focus,
+            game_columns,
+            explorer_column,
+            footer_start,
+            controls_start,
             width,
             height,
             previous: vec![u8::MAX; width * height],
+            held: HeldButtons::default(),
             output: Vec::new(),
             clear: true,
         }
     }
 
-    fn draw(
-        &mut self,
-        terminal: &mut Stdout,
-        framebuffer: &[u8; SCREEN_WIDTH * SCREEN_HEIGHT],
-    ) -> io::Result<()> {
+    fn draw(&mut self, terminal: &mut Stdout, screen: &Screen) -> io::Result<()> {
         self.output.clear();
-        let footer = self.warning.as_deref().into_iter().chain(CONTROLS);
-        let controls_start = self
-            .rows
-            .saturating_sub(CONTROLS.len() + usize::from(self.warning.is_some()));
         if self.clear {
             queue!(self.output, ResetColor, Clear(ClearType::All))?;
-            for (row, controls) in (controls_start..self.rows).zip(footer) {
+            if let Some(column) = self.explorer_column.filter(|&column| column > 0) {
+                for row in 0..self.footer_start {
+                    queue!(
+                        self.output,
+                        MoveTo((column - 1) as u16, row as u16),
+                        Print('│')
+                    )?;
+                }
+            }
+        }
+        if self.footer_start > 0 && (self.clear || self.focus != screen.focus) {
+            if self.game_columns > 0 {
+                let title = &"Game Boy"[..self.game_columns.min("Game Boy".len())];
+                draw_label(&mut self.output, 0, 0, title, screen.focus == Pane::GameBoy)?;
+            }
+            if let Some(column) = self.explorer_column {
+                let title = &"Explorer"[..(self.columns - column).min("Explorer".len())];
+                draw_label(
+                    &mut self.output,
+                    column,
+                    0,
+                    title,
+                    screen.focus == Pane::Explorer,
+                )?;
+            }
+            self.focus = screen.focus;
+        }
+        if self.clear {
+            let footer = self.warning.as_deref().into_iter().chain([SHORTCUTS]);
+            for (row, controls) in (self.footer_start..self.rows).zip(footer) {
                 // Avoid wrapping on the last row of the terminal.
                 let text: String = controls
                     .chars()
@@ -378,11 +530,28 @@ impl Display {
                     .collect();
                 queue!(self.output, MoveTo(0, row as u16), Print(text))?;
             }
-            self.clear = false;
         }
 
-        let left = (self.columns - self.width) / 2;
-        let top = (controls_start - self.height) / 2;
+        let held = screen.held;
+        let control_left = self.game_columns.saturating_sub(CONTROL_COLUMNS) / 2;
+        for (index, control) in CONTROLS.into_iter().enumerate() {
+            let x = control_left + control.column;
+            let y = self.controls_start + control.row;
+            if x >= self.game_columns
+                || y >= self.footer_start
+                || (!self.clear && held[index] == self.held[index])
+            {
+                continue;
+            }
+            let label = &control.label[..control.label.len().min(self.game_columns - x)];
+            draw_label(&mut self.output, x, y, label, held[index])?;
+        }
+        self.held = held;
+        self.clear = false;
+
+        let framebuffer = &screen.pixels;
+        let left = (self.game_columns - self.width) / 2;
+        let top = 1 + (self.controls_start - 1 - self.height) / 2;
         let mut foreground = None;
         let mut background = None;
         for row in 0..self.height {
@@ -426,6 +595,26 @@ impl Display {
             terminal.flush()?;
         }
         Ok(())
+    }
+}
+
+fn draw_label(
+    output: &mut Vec<u8>,
+    x: usize,
+    y: usize,
+    label: &str,
+    highlighted: bool,
+) -> io::Result<()> {
+    queue!(output, MoveTo(x as u16, y as u16))?;
+    if highlighted {
+        queue!(
+            output,
+            SetAttribute(Attribute::Reverse),
+            Print(label),
+            SetAttribute(Attribute::NoReverse)
+        )
+    } else {
+        queue!(output, Print(label))
     }
 }
 
