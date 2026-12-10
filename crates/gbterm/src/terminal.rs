@@ -29,17 +29,25 @@ const KEYBOARD_FLAGS: KeyboardEnhancementFlags =
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         .union(KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
         .union(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES);
-const SHORTCUTS: &str = "Tab / Shift+Tab Focus  Esc / Ctrl-C Quit";
+const SHORTCUTS: &[&str] = &["Tab / Shift+Tab Focus", "Esc / Ctrl-C Quit"];
+const KEY_HINTS: &[&str] = &[
+    "Arrows D-pad",
+    "X A",
+    "Z B",
+    "Backspace Select",
+    "Enter Start",
+];
 const MIN_PANE_COLUMNS: usize = 36;
 const CONTROL_COLUMNS: usize = 32;
-const CONTROL_ROWS: usize = 3;
+const CONTROL_ROWS: usize = 4;
+const MIN_BEZEL_SCREEN_ROWS: usize = 12;
 const COMPACT_CONTROL_WIDTH: usize = 8;
 
 struct Control {
     key: KeyCode,
     button: Button,
     label: &'static str,
-    compact_label: Option<&'static str>,
+    compact_label: &'static str,
     column: usize,
     row: usize,
 }
@@ -48,66 +56,66 @@ const CONTROLS: [Control; 8] = [
     Control {
         key: KeyCode::Up,
         button: Button::Up,
-        label: "[Up]",
-        compact_label: None,
-        column: 7,
+        label: "▲",
+        compact_label: "[Up]",
+        column: 5,
         row: 0,
     },
     Control {
         key: KeyCode::Char('x'),
         button: Button::A,
-        label: "[A:X]",
-        compact_label: None,
-        column: 22,
+        label: "(A)",
+        compact_label: "(A)",
+        column: 25,
         row: 0,
     },
     Control {
         key: KeyCode::Left,
         button: Button::Left,
-        label: "[Left]",
-        compact_label: None,
-        column: 0,
+        label: "◀",
+        compact_label: "[Left]",
+        column: 4,
         row: 1,
     },
     Control {
         key: KeyCode::Down,
         button: Button::Down,
-        label: "[Down]",
-        compact_label: None,
-        column: 7,
-        row: 1,
+        label: "▼",
+        compact_label: "[Down]",
+        column: 5,
+        row: 2,
     },
     Control {
         key: KeyCode::Right,
         button: Button::Right,
-        label: "[Right]",
-        compact_label: None,
-        column: 14,
+        label: "▶",
+        compact_label: "[Right]",
+        column: 6,
         row: 1,
     },
     Control {
         key: KeyCode::Char('z'),
         button: Button::B,
-        label: "[B:Z]",
-        compact_label: None,
-        column: 22,
+        label: "(B)",
+        compact_label: "(B)",
+        column: 20,
         row: 1,
     },
     Control {
         key: KeyCode::Backspace,
         button: Button::Select,
-        label: "[Select:Backspace]",
-        compact_label: Some("[Select]"),
-        column: 0,
-        row: 2,
+        label: "[Select]",
+        compact_label: "[Select]",
+        column: 8,
+        row: 3,
     },
     Control {
         key: KeyCode::Enter,
         button: Button::Start,
-        label: "[Start:Enter]",
-        compact_label: Some("[Start]"),
-        column: 19,
-        row: 2,
+        label: "[Start]",
+        compact_label: "[Start]",
+        column: 18,
+        row: 3,
     },
 ];
 type HeldButtons = [bool; CONTROLS.len()];
@@ -437,19 +445,135 @@ fn has_keyboard_flags(input: &io::Stdin, output: &mut Stdout) -> io::Result<bool
     Ok(active_flags.is_some_and(|flags| flags.contains(KEYBOARD_FLAGS)))
 }
 
-struct Display {
-    warning: Option<Arc<str>>,
-    columns: usize,
-    rows: usize,
-    split: bool,
-    focus: Pane,
-    game_columns: usize,
-    explorer_column: Option<usize>,
-    footer_start: usize,
-    controls_start: usize,
-    compact_control_columns: Option<usize>,
+#[derive(Clone, Copy)]
+struct Area {
+    left: usize,
+    top: usize,
     width: usize,
     height: usize,
+}
+
+impl Area {
+    fn has_border(self) -> bool {
+        self.width >= 3 && self.height >= 3
+    }
+
+    fn inside(self) -> Self {
+        if self.has_border() {
+            Self {
+                left: self.left + 1,
+                top: self.top + 1,
+                width: self.width - 2,
+                height: self.height - 2,
+            }
+        } else {
+            Self {
+                top: self.top + 1,
+                height: self.height.saturating_sub(1),
+                ..self
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GameLayout {
+    pane: Area,
+    screen: Area,
+    controls_top: usize,
+    compact_columns: Option<usize>,
+}
+
+impl GameLayout {
+    fn new(pane: Area) -> Self {
+        let content = pane.inside();
+        let has_bezel = content.width >= CONTROL_COLUMNS
+            && content.height >= CONTROL_ROWS + 2 + MIN_BEZEL_SCREEN_ROWS;
+        let compact_columns = (!has_bezel).then(|| (content.width / COMPACT_CONTROL_WIDTH).max(1));
+        let control_rows =
+            compact_columns.map_or(CONTROL_ROWS, |columns| CONTROLS.len().div_ceil(columns));
+        let screen_rows = content.height.saturating_sub(control_rows);
+        let bezel_margin = 2 * usize::from(has_bezel);
+        let max_height = screen_rows
+            .saturating_sub(bezel_margin)
+            .min(SCREEN_HEIGHT / 2);
+        let width = content
+            .width
+            .saturating_sub(bezel_margin)
+            .min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2));
+        let height = (width * (SCREEN_HEIGHT / 2)).div_ceil(SCREEN_WIDTH);
+        let screen = Area {
+            left: content.left + (content.width - width) / 2,
+            top: content.top + (screen_rows - height) / 2,
+            width,
+            height,
+        };
+        Self {
+            pane,
+            screen,
+            controls_top: content.top + screen_rows,
+            compact_columns,
+        }
+    }
+
+    fn draw_controls(
+        self,
+        output: &mut Vec<u8>,
+        held: HeldButtons,
+        previous: HeldButtons,
+        clear: bool,
+    ) -> io::Result<()> {
+        let content = self.pane.inside();
+        let control_width = self
+            .compact_columns
+            .map_or(CONTROL_COLUMNS, |columns| columns * COMPACT_CONTROL_WIDTH);
+        let control_left = content.left + content.width.saturating_sub(control_width) / 2;
+        if clear && self.compact_columns.is_none() {
+            let screen = self.screen;
+            let bezel = Area {
+                left: screen.left - 1,
+                top: screen.top - 1,
+                width: screen.width + 2,
+                height: screen.height + 2,
+            };
+            draw_border(output, bezel, "", Border::Bezel)?;
+            draw_label(output, control_left + 5, self.controls_top + 1, "╋", false)?;
+        }
+        for (index, control) in CONTROLS.into_iter().enumerate() {
+            let (column, row, label) = if let Some(columns) = self.compact_columns {
+                (
+                    (index % columns) * COMPACT_CONTROL_WIDTH,
+                    index / columns,
+                    control.compact_label,
+                )
+            } else {
+                (control.column, control.row, control.label)
+            };
+            let x = control_left + column;
+            let y = self.controls_top + row;
+            let right = content.left + content.width;
+            if x >= right
+                || y >= content.top + content.height
+                || (!clear && held[index] == previous[index])
+            {
+                continue;
+            }
+            // These labels only contain ASCII or single-column controller glyphs.
+            let label: String = label.chars().take(right - x).collect();
+            draw_label(output, x, y, &label, held[index])?;
+        }
+        Ok(())
+    }
+}
+
+struct Display {
+    size: (u16, u16),
+    warning: Option<Arc<str>>,
+    split: bool,
+    focus: Pane,
+    game: Option<GameLayout>,
+    explorer: Option<Area>,
+    footer: Vec<String>,
     previous: Vec<u8>,
     held: HeldButtons,
     output: Vec<u8>,
@@ -459,40 +583,43 @@ struct Display {
 impl Display {
     fn new(size: (u16, u16), warning: Option<Arc<str>>, focus: Pane) -> Self {
         let (columns, rows) = (usize::from(size.0), usize::from(size.1));
+        let footer = footer_lines(columns, rows, warning.as_deref());
+        let pane = Area {
+            left: 0,
+            top: 0,
+            width: columns,
+            height: rows - footer.len(),
+        };
         let split = columns > MIN_PANE_COLUMNS * 2;
-        let (game_columns, explorer_column) = if split {
+        let (game, explorer) = if split {
             let left = (columns - 1) / 2;
-            (left, Some(left + 1))
+            (
+                Some(GameLayout::new(Area {
+                    width: left,
+                    ..pane
+                })),
+                Some(Area {
+                    left: left + 1,
+                    width: columns - left - 1,
+                    ..pane
+                }),
+            )
         } else {
             match focus {
-                Pane::GameBoy => (columns, None),
-                Pane::Explorer => (0, Some(0)),
+                Pane::GameBoy => (Some(GameLayout::new(pane)), None),
+                Pane::Explorer => (None, Some(pane)),
             }
         };
-        let footer_rows = 1 + usize::from(warning.is_some());
-        let footer_start = rows.saturating_sub(footer_rows).max(1).min(rows);
-        let compact_control_columns =
-            (game_columns < CONTROL_COLUMNS).then(|| (game_columns / COMPACT_CONTROL_WIDTH).max(1));
-        let control_rows = compact_control_columns
-            .map_or(CONTROL_ROWS, |columns| CONTROLS.len().div_ceil(columns));
-        let controls_start = footer_start.saturating_sub(control_rows).max(1);
-        let max_height = (controls_start - 1).min(SCREEN_HEIGHT / 2);
-        let width = game_columns.min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2));
-        let height = (width * (SCREEN_HEIGHT / 2)).div_ceil(SCREEN_WIDTH);
+        let screen_cells = game.map_or(0, |game| game.screen.width * game.screen.height);
         Self {
+            size,
             warning,
-            columns,
-            rows,
             split,
             focus,
-            game_columns,
-            explorer_column,
-            footer_start,
-            controls_start,
-            compact_control_columns,
-            width,
-            height,
-            previous: vec![u8::MAX; width * height],
+            game,
+            explorer,
+            footer,
+            previous: vec![u8::MAX; screen_cells],
             held: HeldButtons::default(),
             output: Vec::new(),
             clear: true,
@@ -500,7 +627,7 @@ impl Display {
     }
 
     fn draw(&mut self, terminal: &mut Stdout, screen: &Screen) -> io::Result<()> {
-        if screen.size != (self.columns as u16, self.rows as u16)
+        if screen.size != self.size
             || self.warning != screen.warning
             || (!self.split && self.focus != screen.focus)
         {
@@ -509,88 +636,67 @@ impl Display {
         self.output.clear();
         if self.clear {
             queue!(self.output, ResetColor, Clear(ClearType::All))?;
-            if let Some(column) = self.explorer_column.filter(|&column| column > 0) {
-                for row in 0..self.footer_start {
-                    queue!(
-                        self.output,
-                        MoveTo((column - 1) as u16, row as u16),
-                        Print('│')
-                    )?;
-                }
-            }
         }
-        if self.footer_start > 0 && (self.clear || self.focus != screen.focus) {
-            if self.game_columns > 0 {
-                let title = &"Game Boy"[..self.game_columns.min("Game Boy".len())];
-                draw_label(&mut self.output, 0, 0, title, screen.focus == Pane::GameBoy)?;
-            }
-            if let Some(column) = self.explorer_column {
-                let title = &"Explorer"[..(self.columns - column).min("Explorer".len())];
-                draw_label(
+        if self.clear || self.focus != screen.focus {
+            if let Some(game) = self.game {
+                draw_border(
                     &mut self.output,
-                    column,
-                    0,
-                    title,
-                    screen.focus == Pane::Explorer,
+                    game.pane,
+                    "Game Boy",
+                    Border::pane(screen.focus == Pane::GameBoy),
+                )?;
+            }
+            if let Some(explorer) = self.explorer {
+                draw_border(
+                    &mut self.output,
+                    explorer,
+                    "Explorer",
+                    Border::pane(screen.focus == Pane::Explorer),
                 )?;
             }
             self.focus = screen.focus;
         }
         if self.clear {
-            let footer = self.warning.as_deref().into_iter().chain([SHORTCUTS]);
-            for (row, controls) in (self.footer_start..self.rows).zip(footer) {
-                // Avoid wrapping on the last row of the terminal.
-                let text: String = controls
-                    .chars()
-                    .take(self.columns.saturating_sub(1))
-                    .collect();
-                queue!(self.output, MoveTo(0, row as u16), Print(text))?;
+            let footer_start = usize::from(self.size.1) - self.footer.len();
+            for (row, text) in self.footer.iter().enumerate() {
+                queue!(
+                    self.output,
+                    MoveTo(0, (footer_start + row) as u16),
+                    Print(text)
+                )?;
             }
         }
-
-        let held = screen.held;
-        let control_width = self
-            .compact_control_columns
-            .map_or(CONTROL_COLUMNS, |columns| columns * COMPACT_CONTROL_WIDTH);
-        let control_left = self.game_columns.saturating_sub(control_width) / 2;
-        for (index, control) in CONTROLS.into_iter().enumerate() {
-            let (column, row, label) = if let Some(columns) = self.compact_control_columns {
-                (
-                    (index % columns) * COMPACT_CONTROL_WIDTH,
-                    index / columns,
-                    control.compact_label.unwrap_or(control.label),
-                )
-            } else {
-                (control.column, control.row, control.label)
-            };
-            let x = control_left + column;
-            let y = self.controls_start + row;
-            if x >= self.game_columns
-                || y >= self.footer_start
-                || (!self.clear && held[index] == self.held[index])
-            {
-                continue;
-            }
-            let label = &label[..label.len().min(self.game_columns - x)];
-            draw_label(&mut self.output, x, y, label, held[index])?;
+        if let Some(game) = self.game {
+            game.draw_controls(&mut self.output, screen.held, self.held, self.clear)?;
+            self.draw_framebuffer(game.screen, &screen.pixels)?;
         }
-        self.held = held;
+        self.held = screen.held;
         self.clear = false;
 
-        let framebuffer = &screen.pixels;
-        let left = (self.game_columns - self.width) / 2;
-        let top = 1 + (self.controls_start - 1 - self.height) / 2;
+        if !self.output.is_empty() {
+            queue!(self.output, ResetColor)?;
+            terminal.write_all(&self.output)?;
+            terminal.flush()?;
+        }
+        Ok(())
+    }
+
+    fn draw_framebuffer(
+        &mut self,
+        screen: Area,
+        framebuffer: &[u8; SCREEN_WIDTH * SCREEN_HEIGHT],
+    ) -> io::Result<()> {
         let mut foreground = None;
         let mut background = None;
-        for row in 0..self.height {
-            let bottom_pixels = (row * 2 + 1) * SCREEN_HEIGHT / (2 * self.height) * SCREEN_WIDTH;
-            let top_pixels = row * SCREEN_HEIGHT / self.height * SCREEN_WIDTH;
+        for row in 0..screen.height {
+            let bottom_pixels = (row * 2 + 1) * SCREEN_HEIGHT / (2 * screen.height) * SCREEN_WIDTH;
+            let top_pixels = row * SCREEN_HEIGHT / screen.height * SCREEN_WIDTH;
             let mut positioned = false;
-            for column in 0..self.width {
-                let x = column * SCREEN_WIDTH / self.width;
+            for column in 0..screen.width {
+                let x = column * SCREEN_WIDTH / screen.width;
                 let upper = framebuffer[top_pixels + x];
                 let lower = framebuffer[bottom_pixels + x];
-                let previous = &mut self.previous[row * self.width + column];
+                let previous = &mut self.previous[row * screen.width + column];
                 let pair = (upper << 2) | lower;
                 if *previous == pair {
                     positioned = false;
@@ -601,7 +707,7 @@ impl Display {
                 if !positioned {
                     queue!(
                         self.output,
-                        MoveTo((left + column) as u16, (top + row) as u16)
+                        MoveTo((screen.left + column) as u16, (screen.top + row) as u16)
                     )?;
                     positioned = true;
                 }
@@ -616,14 +722,117 @@ impl Display {
                 self.output.extend_from_slice("▀".as_bytes());
             }
         }
-
-        if !self.output.is_empty() {
-            queue!(self.output, ResetColor)?;
-            terminal.write_all(&self.output)?;
-            terminal.flush()?;
-        }
         Ok(())
     }
+}
+
+fn footer_lines(columns: usize, rows: usize, warning: Option<&str>) -> Vec<String> {
+    // Leave the last column free to avoid wrapping on the bottom row.
+    let width = columns.saturating_sub(1);
+    let mut footer = Vec::new();
+    if let Some(warning) = warning {
+        footer.push(warning.chars().take(width).collect());
+    }
+    for hints in [SHORTCUTS, KEY_HINTS] {
+        let mut line = String::new();
+        for hint in hints {
+            if !line.is_empty() && line.len() + 2 + hint.len() > width {
+                footer.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push_str("  ");
+            }
+            line.extend(hint.chars().take(width));
+        }
+        if !line.is_empty() {
+            footer.push(line);
+        }
+    }
+    // In short terminals, keep room for the screen and controls.
+    footer.truncate((rows / 4).max(1).min(rows.saturating_sub(1)));
+    footer
+}
+
+enum Border {
+    Focused,
+    Inactive,
+    Bezel,
+}
+
+impl Border {
+    fn pane(focused: bool) -> Self {
+        if focused {
+            Self::Focused
+        } else {
+            Self::Inactive
+        }
+    }
+}
+
+fn draw_border(output: &mut Vec<u8>, area: Area, title: &str, border: Border) -> io::Result<()> {
+    if area.width == 0 || area.height == 0 {
+        return Ok(());
+    }
+    if !area.has_border() {
+        let title = &title[..title.len().min(area.width)];
+        return draw_label(
+            output,
+            area.left,
+            area.top,
+            title,
+            matches!(border, Border::Focused),
+        );
+    }
+    let [
+        top_left,
+        top_right,
+        bottom_left,
+        bottom_right,
+        horizontal,
+        vertical,
+    ] = match border {
+        Border::Focused => ['╔', '╗', '╚', '╝', '═', '║'],
+        Border::Inactive => ['┌', '┐', '└', '┘', '─', '│'],
+        Border::Bezel => ['╭', '╮', '╰', '╯', '─', '│'],
+    };
+    let inside = area.width - 2;
+    let mut header = String::from(top_left);
+    let title_width = title.len().min(inside.saturating_sub(3));
+    let mut used = 0;
+    if title_width > 0 {
+        header.push(horizontal);
+        header.push(' ');
+        header.push_str(&title[..title_width]);
+        header.push(' ');
+        used = title_width + 3;
+    }
+    header.extend(std::iter::repeat_n(horizontal, inside - used));
+    header.push(top_right);
+    queue!(
+        output,
+        MoveTo(area.left as u16, area.top as u16),
+        Print(header)
+    )?;
+    let right = area.left + area.width - 1;
+    let bottom = area.top + area.height - 1;
+    for row in area.top + 1..bottom {
+        queue!(
+            output,
+            MoveTo(area.left as u16, row as u16),
+            Print(vertical),
+            MoveTo(right as u16, row as u16),
+            Print(vertical),
+        )?;
+    }
+    let footer: String = std::iter::once(bottom_left)
+        .chain(std::iter::repeat_n(horizontal, inside))
+        .chain(std::iter::once(bottom_right))
+        .collect();
+    queue!(
+        output,
+        MoveTo(area.left as u16, bottom as u16),
+        Print(footer)
+    )
 }
 
 fn draw_label(

@@ -20,7 +20,7 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 ## Controls
 
-The left pane shows the game and highlights held buttons. Tab or Shift+Tab switches between the Game Boy and Explorer panes. The game keeps running while Explorer has focus. In a narrow terminal, the focused pane takes the full width.
+The Game Boy pane frames the screen above a D-pad and buttons that highlight while held. The footer lists the keyboard bindings. Tab or Shift+Tab switches keyboard focus between the Game Boy and Explorer, and the active pane has a double border. The game keeps running while Explorer has focus. A narrow terminal shows the focused pane at full width, and a cramped Game Boy pane uses compact controls to leave room for the screen.
 
 | Key | Action |
 | --- | --- |

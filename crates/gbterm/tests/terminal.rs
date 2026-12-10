@@ -122,11 +122,21 @@ fn winsize(columns: u16, rows: u16) -> Winsize {
 #[test]
 fn wide_terminal_shows_game_boy_and_explorer_together() {
     let mut terminal = Terminal::play(&[0x18, 0xFE]); // JR -2
-    terminal.expect(b"Game Boy");
-    terminal.expect(b"Explorer");
-    terminal.expect(b"[Up]");
-    terminal.expect(b"[A:X]");
-    terminal.expect(b"[Start:Enter]");
+    terminal.expect("╔═ Game Boy ".as_bytes());
+    terminal.expect("┌─ Explorer ".as_bytes());
+    terminal.expect(b"Arrows D-pad");
+    terminal.expect(b"X A");
+    terminal.expect(b"Enter Start");
+    terminal.expect("╭".as_bytes());
+    let output = terminal.expect(b"[Start]");
+    let handheld = String::from_utf8_lossy(&output);
+    for label in ["▲", "◀", "▶", "▼", "(A)", "(B)", "[Select]"] {
+        assert!(
+            handheld.contains(label),
+            "{label} missing from the Game Boy"
+        );
+    }
+    terminal.expect("▀".as_bytes());
     terminal.quit();
 }
 
@@ -140,18 +150,18 @@ fn buttons_highlight_and_release_with_game_input() {
     terminal.expect(b"\x1b[38;2;255;255;255m");
 
     terminal.send(b"\x1b[120;1:1u"); // X press
-    terminal.expect(b"\x1b[7m[A:X]\x1b[27m");
+    terminal.expect(b"\x1b[7m(A)\x1b[27m");
     terminal.expect(b"\x1b[38;2;0;0;0m");
 
     terminal.send(b"\x1b[120;1:3u"); // X release
-    terminal.expect(b"[A:X]");
+    terminal.expect(b"(A)");
     terminal.expect(b"\x1b[38;2;255;255;255m");
 
     terminal.send(b"\x1b[120;1:1u");
-    terminal.expect(b"\x1b[7m[A:X]\x1b[27m");
+    terminal.expect(b"\x1b[7m(A)\x1b[27m");
     terminal.expect(b"\x1b[38;2;0;0;0m");
     terminal.send(b"\x1b[O"); // Terminal focus lost
-    terminal.expect(b"[A:X]");
+    terminal.expect(b"(A)");
     terminal.expect(b"\x1b[38;2;255;255;255m");
     terminal.quit();
 }
@@ -166,46 +176,58 @@ fn pane_focus_releases_game_input_and_keeps_the_game_running() {
         0x3E, 0xFF, // Black.
         0xE0, 0x47, 0x18, 0xEA, // Write BGP and loop.
     ]);
-    terminal.expect(b"\x1b[7mGame Boy\x1b[27m");
+    terminal.expect("╔═ Game Boy ".as_bytes());
     terminal.send(b"\x1b[120;1:1u"); // X press
-    terminal.expect(b"\x1b[7m[A:X]\x1b[27m");
+    terminal.expect(b"\x1b[7m(A)\x1b[27m");
     terminal.expect(b"\x1b[38;2;0;0;0m");
 
     terminal.send(b"\x1b[9;1:1u\x1b[9;1:3u"); // Tab press and release
-    terminal.expect(b"\x1b[7mExplorer\x1b[27m");
-    terminal.expect(b"[A:X]");
+    let output = terminal.expect("╔═ Explorer ".as_bytes());
+    let focus = String::from_utf8_lossy(&output);
+    assert!(focus.contains("┌─ Game Boy "));
+    assert!(!focus.contains("\x1b[2J"));
+    assert!(!focus.contains("FOCUSED"));
+    terminal.expect(b"(A)");
     terminal.expect(b"\x1b[38;2;170;170;170m");
     terminal.expect(b"\x1b[38;2;255;255;255m");
 
     // Return with X still held. The keyboard stream processes X before Shift+Tab.
     terminal.send(b"\x1b[120;1:3u\x1b[120;1:1u\x1b[9;2:1u\x1b[9;2:3u");
-    let output = terminal.expect(b"\x1b[7mGame Boy\x1b[27m");
-    assert!(!String::from_utf8_lossy(&output).contains("\x1b[7m[A:X]"));
+    let output = terminal.expect("╔═ Game Boy ".as_bytes());
+    assert!(!String::from_utf8_lossy(&output).contains("\x1b[7m(A)"));
 
     // Check a fresh draw after the focus change instead of reusing queued pixels.
     terminal.resize(98, 24);
     terminal.expect(b"\x1b[2J");
-    let output = terminal.expect(b"[Start:Enter]");
+    let output = terminal.expect(b"[Start]");
     let redraw = String::from_utf8_lossy(&output);
-    assert!(redraw.contains("[A:X]"));
-    assert!(!redraw.contains("\x1b[7m[A:X]"));
+    assert!(redraw.contains("(A)"));
+    assert!(!redraw.contains("\x1b[7m(A)"));
     terminal.expect(b"\x1b[38;2;170;170;170m");
     terminal.expect(b"\x1b[38;2;255;255;255m");
     terminal.send(b"\x1b[Z"); // Legacy Shift+Tab encoding
-    terminal.expect(b"\x1b[7mExplorer\x1b[27m");
+    terminal.expect("╔═ Explorer ".as_bytes());
     terminal.send(b"\x1b[9;1:1u");
-    terminal.expect(b"\x1b[7mGame Boy\x1b[27m");
+    terminal.expect("╔═ Game Boy ".as_bytes());
     terminal.quit();
 }
 
 #[test]
 fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
     let mut terminal = Terminal::play(&[0x18, 0xFE]); // JR -2
-    terminal.expect(b"[Start:Enter]");
+    terminal.expect(b"[Start]");
+
+    terminal.resize(100, 15);
+    terminal.expect(b"\x1b[2J");
+    let output = terminal.expect(b"[Start]");
+    let compact = String::from_utf8_lossy(&output);
+    assert!(compact.contains("[Up]"));
+    assert!(!compact.contains("╭"));
+    terminal.expect("▀".as_bytes());
 
     terminal.resize(40, 24);
     terminal.expect(b"\x1b[2J");
-    let output = terminal.expect(b"[Start:Enter]");
+    let output = terminal.expect(b"[Start]");
     let narrow = String::from_utf8_lossy(&output);
     assert!(narrow.contains("Game Boy"));
     assert!(!narrow.contains("Explorer"));
@@ -215,7 +237,7 @@ fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
     let output = terminal.expect(b"[Start]");
     let compact = String::from_utf8_lossy(&output);
     for label in [
-        "[Up]", "[Left]", "[Down]", "[Right]", "[A:X]", "[B:Z]", "[Select]",
+        "[Up]", "[Left]", "[Down]", "[Right]", "(A)", "(B)", "[Select]",
     ] {
         assert!(
             compact.contains(label),
@@ -223,19 +245,19 @@ fn a_narrow_terminal_shows_the_focused_pane_and_restores_the_split() {
         );
     }
     terminal.send(b"\x1b[120;1:1u");
-    terminal.expect(b"\x1b[7m[A:X]\x1b[27m");
+    terminal.expect(b"\x1b[7m(A)\x1b[27m");
     terminal.send(b"\x1b[120;1:3u");
 
     terminal.send(b"\x1b[9;1:1u");
     terminal.expect(b"\x1b[2J");
     let output = terminal.expect(b"Tab / Shift+Tab Focus");
     let narrow = String::from_utf8_lossy(&output);
-    assert!(narrow.contains("\x1b[7mExplorer\x1b[27m"));
+    assert!(narrow.contains("╔═ Explorer "));
     assert!(!narrow.contains("Game Boy"));
 
     terminal.resize(100, 24);
     terminal.expect(b"\x1b[2J");
-    let output = terminal.expect(b"\x1b[7mExplorer\x1b[27m");
+    let output = terminal.expect("╔═ Explorer ".as_bytes());
     assert!(String::from_utf8_lossy(&output).contains("Game Boy"));
     terminal.quit();
 }
