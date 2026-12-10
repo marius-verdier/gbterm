@@ -10,6 +10,7 @@ gb-core = { path = "../gb-core" }
 crossterm = { version = "0.29", default-features = false, features = ["events"] }
 tempfile = "3"
 rustix = { version = "1.1", features = ["event"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]
 tempfile = "3"
