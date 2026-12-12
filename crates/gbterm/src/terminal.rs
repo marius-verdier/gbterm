@@ -17,12 +17,7 @@ use gb_core::gameboy::GameBoy;
 use gb_core::joypad::Button;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::{SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance};
-
-const DMG_CLOCK_HZ: u128 = gb_core::gameboy::DMG_CLOCK_HZ as u128;
-const NANOS_PER_SECOND: u128 = 1_000_000_000;
-const FRAME_CYCLES: u128 = 70_224;
-const INPUT_POLL_CYCLES: u128 = DMG_CLOCK_HZ / 250;
+use gbterm::{SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance, playback::Playback};
 
 const KEYBOARD_FLAGS: KeyboardEnhancementFlags =
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
@@ -83,77 +78,17 @@ fn emulate(
     mut size: (u16, u16),
     renderer_finished: impl Fn() -> bool,
 ) -> io::Result<()> {
-    let mut warning = None;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut audio = if mute {
-        None
-    } else {
-        match crate::audio::Output::open() {
-            Ok(output) => {
-                game.set_audio_sample_rate(output.rate);
-                Some(output)
-            }
-            Err(error) => {
-                warning = Some(Arc::from(format!("Sound unavailable: {error}")));
-                None
-            }
-        }
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    if !mute {
-        warning = Some(Arc::from("Sound unavailable on this platform"));
-    }
-
+    let mut playback = Playback::new(game, mute);
     let mut needs_redraw = true;
-    let mut clock = Instant::now();
-    let mut cycles = 0;
-    let mut discarded_cycles = 0;
 
     while !renderer_finished() {
-        let mut audio_budget: Option<u128> = None;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if let Some(output) = &mut audio {
-            match output.free_frames() {
-                Ok(free) => {
-                    // One instruction may run past the budget by up to 24 T-cycles.
-                    let ticks = free as u128 * DMG_CLOCK_HZ / u128::from(output.rate);
-                    audio_budget = Some(ticks.saturating_sub(24).min(FRAME_CYCLES));
-                }
-                Err(error) => {
-                    audio = None;
-                    game.set_audio_sample_rate(0);
-                    warning = Some(Arc::from(format!("Sound unavailable: {error}")));
-                    needs_redraw = true;
-                    clock = Instant::now();
-                    cycles = 0;
-                    discarded_cycles = 0;
-                }
-            }
-        }
-
-        let target = if let Some(budget) = audio_budget {
-            cycles + budget
-        } else {
-            let elapsed =
-                clock.elapsed().as_nanos() * DMG_CLOCK_HZ / NANOS_PER_SECOND - discarded_cycles;
-            let target = elapsed.min(cycles + FRAME_CYCLES);
-            discarded_cycles += elapsed - target;
-            target
-        };
-        while cycles < target {
-            cycles += u128::from(game.step());
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(output) = &mut audio {
-                output.enqueue(game.audio_samples());
-            }
-            needs_redraw |= game.take_frame_ready();
-        }
-
+        let update = playback.advance(game);
+        needs_redraw |= update.frame_ready || update.warning_changed;
         if needs_redraw {
             let screen = Screen {
                 size,
                 pixels: *game.framebuffer(),
-                warning: warning.clone(),
+                warning: playback.warning().cloned(),
             };
             match frames.try_send(screen) {
                 Ok(()) => needs_redraw = false,
@@ -162,14 +97,7 @@ fn emulate(
             }
         }
 
-        let wait = if audio_budget.is_some() {
-            Duration::from_millis(2)
-        } else {
-            let next =
-                (cycles + discarded_cycles + INPUT_POLL_CYCLES) * NANOS_PER_SECOND / DMG_CLOCK_HZ;
-            Duration::from_nanos(next.saturating_sub(clock.elapsed().as_nanos()) as u64)
-        };
-        if !event::poll(wait)? {
+        if !event::poll(update.wait)? {
             continue;
         }
         match event::read()? {

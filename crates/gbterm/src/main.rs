@@ -4,36 +4,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use gb_core::cartridge::Cartridge;
-use gb_core::gameboy::GameBoy;
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod audio;
 #[cfg(unix)]
-mod battery_save;
+use gbterm::GameFile;
+use gbterm::{Framebuffer, SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance, load_game};
+
 #[cfg(unix)]
 mod terminal;
-
-const SCREEN_WIDTH: usize = 160;
-const SCREEN_HEIGHT: usize = 144;
 
 const SAVE_EVERY: u64 = 30;
 const MAX_FRAMES: u64 = 120;
 
-fn dmg_luminance(shade: u8) -> u8 {
-    match shade {
-        0 => 255,
-        1 => 170,
-        2 => 85,
-        3 => 0,
-        _ => unreachable!("Invalid DMG shade: {shade}"),
-    }
-}
-
-fn save_framebuffer(
-    path: &Path,
-    framebuffer: &[u8; SCREEN_WIDTH * SCREEN_HEIGHT],
-) -> std::io::Result<()> {
+fn save_framebuffer(path: &Path, framebuffer: &Framebuffer) -> io::Result<()> {
     let mut data = Vec::with_capacity(SCREEN_WIDTH * SCREEN_HEIGHT + 32);
 
     // PGM header.
@@ -93,19 +74,6 @@ impl Command {
     }
 }
 
-fn load_game(path: &Path) -> io::Result<(GameBoy, String)> {
-    let cartridge = Cartridge::from_rom_file(path).map_err(|error| {
-        let message = if error.kind() == io::ErrorKind::InvalidData {
-            format!("invalid or unsupported Game Boy ROM {}", path.display())
-        } else {
-            format!("could not read ROM {}: {error}", path.display())
-        };
-        io::Error::new(error.kind(), message)
-    })?;
-    let title = cartridge.header().title.clone();
-    Ok((GameBoy::new(cartridge), title))
-}
-
 fn run_headless(rom_path: &Path) -> io::Result<()> {
     println!("Loading ROM: {}", rom_path.display());
     let (mut gb, title) = load_game(rom_path)?;
@@ -147,11 +115,9 @@ fn run_headless(rom_path: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn run_interactive(rom_path: &Path, mute: bool) -> io::Result<()> {
-    let (mut game, _) = load_game(rom_path)?;
-    let save_path = battery_save::path_for(rom_path);
-    battery_save::load(&mut game, rom_path, &save_path)?;
-    terminal::play(&mut game, mute)?;
-    battery_save::write(&game, rom_path, &save_path)
+    let mut session = GameFile::open(rom_path)?;
+    terminal::play(&mut session.game, mute)?;
+    session.save()
 }
 
 #[cfg(not(unix))]
