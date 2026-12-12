@@ -1,15 +1,17 @@
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Widget};
+use ratatui::widgets::{Block, BorderType};
 
 use super::{Control, Pane, Screen};
-use crate::{SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance};
+use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
 mod controls;
+mod lcd;
 mod raster;
+
+use lcd::Lcd;
 
 pub(super) use raster::CellAspect;
 use raster::PixelSize;
@@ -169,26 +171,6 @@ fn append_hints<'a>(
     }
 }
 
-struct Lcd<'a>(&'a [u8; SCREEN_WIDTH * SCREEN_HEIGHT], CellAspect);
-
-impl Widget for Lcd<'_> {
-    fn render(self, area: Rect, buffer: &mut Buffer) {
-        let source = PixelSize {
-            width: SCREEN_WIDTH,
-            height: SCREEN_HEIGHT,
-        };
-        let fitted = source.fit(area, self.1, true);
-        fitted.draw(area, buffer, source, |x, y| {
-            shade(self.0[y * SCREEN_WIDTH + x])
-        });
-    }
-}
-
-fn shade(level: u8) -> Color {
-    let gray = dmg_luminance(level);
-    Color::Rgb(gray, gray, gray)
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
@@ -297,5 +279,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn split_view_retains_thin_game_text_at_eighty_by_twenty_four() {
+        let mut screen = Screen {
+            pixels: [0; SCREEN_WIDTH * SCREEN_HEIGHT],
+            warning: None,
+            held: Default::default(),
+            focus: Pane::GameBoy,
+        };
+        // An eight-pixel F with the two-pixel strokes of a small game font.
+        for y in 52..60 {
+            for x in 34..42 {
+                if x < 36 || y < 54 || (y >= 58 && x < 40) {
+                    screen.pixels[y * SCREEN_WIDTH + x] = 3;
+                }
+            }
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &screen, CellAspect::default()))
+            .unwrap();
+        let black = Color::Rgb(0, 0, 0);
+        let ink = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.fg == black || cell.bg == black)
+            .count();
+        assert!(
+            ink >= 2,
+            "the glyph retained only {ink} terminal cells of ink"
+        );
     }
 }

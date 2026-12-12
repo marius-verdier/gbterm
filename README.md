@@ -22,7 +22,7 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 The grayscale LCD and shaded controls scale together. Held controls look depressed, and the footer shows the key bindings. At 80 columns by 22 rows or larger, Explorer sits beside the Game Boy. Tab or Shift+Tab switches keyboard focus, and the active pane has a peach border. At smaller sizes the Game Boy takes the full pane and regains focus. Below 28 columns or 14 rows, only the LCD is drawn.
 
-The LCD maps terminal half-cells directly to the 160 × 144 framebuffer with nearest-neighbor scaling. It uses integer pixel multiples when they fit and accounts for the font's cell proportions when the terminal reports pixel dimensions.
+The LCD maps terminal half-cells directly to the 160 × 144 framebuffer with nearest-neighbor scaling. It accounts for the font's cell proportions when the terminal reports pixel dimensions. At native size and above it uses half-blocks and integer scaling where it fits. In smaller viewports it packs more samples into block and Braille characters to retain fine details. Those cells use up to two of the four DMG shades each.
 
 | Key | Action |
 | --- | --- |

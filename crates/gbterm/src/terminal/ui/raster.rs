@@ -48,8 +48,19 @@ pub(super) struct PixelSize {
 
 impl PixelSize {
     pub fn fit(self, area: Rect, cell: CellAspect, integer: bool) -> Self {
-        let width = u64::from(area.width);
-        let height = 2 * u64::from(area.height);
+        self.fit_pixels(
+            Self {
+                width: usize::from(area.width),
+                height: 2 * usize::from(area.height),
+            },
+            cell,
+            integer,
+        )
+    }
+
+    pub fn fit_pixels(self, available: Self, cell: CellAspect, integer: bool) -> Self {
+        let width = available.width as u64;
+        let height = available.height as u64;
         if width == 0 || height == 0 {
             return Self {
                 width: 0,
@@ -57,7 +68,7 @@ impl PixelSize {
             };
         }
 
-        // The destination grid must cancel the physical aspect of a half-block.
+        // The destination grid must cancel the physical aspect of a sample.
         let proportional_width = self.width as u64 * cell.height;
         let proportional_height = self.height as u64 * cell.width;
         let multiplier = (width / proportional_width).min(height / proportional_height);
@@ -125,7 +136,7 @@ impl PixelSize {
     }
 }
 
-fn nearest(position: usize, source: usize, target: usize) -> usize {
+pub(super) fn nearest(position: usize, source: usize, target: usize) -> usize {
     // Map the center of the output pixel directly into the original image.
     ((2 * position as u64 + 1) * source as u64 / (2 * target as u64)) as usize
 }
