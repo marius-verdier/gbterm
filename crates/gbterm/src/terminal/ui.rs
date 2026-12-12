@@ -9,6 +9,10 @@ use super::{Control, Pane, Screen};
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH, dmg_luminance};
 
 mod controls;
+mod raster;
+
+pub(super) use raster::CellAspect;
+use raster::PixelSize;
 
 const PEACH: Color = Color::Rgb(250, 179, 135);
 const INACTIVE: Color = Color::Rgb(166, 173, 200);
@@ -16,12 +20,13 @@ const TEXT: Color = Color::Rgb(205, 214, 244);
 const KEY: Color = Color::Rgb(137, 180, 250);
 const WARNING: Color = Color::Rgb(243, 139, 168);
 
-const MIN_SPLIT_WIDTH: u16 = 76;
-const MIN_SPLIT_HEIGHT: u16 = 20;
-const MIN_GAME_WIDTH: u16 = 24;
+const MIN_SPLIT_WIDTH: u16 = 80;
+const MIN_SPLIT_HEIGHT: u16 = 22;
+const MIN_GAME_WIDTH: u16 = 28;
 const MIN_GAME_HEIGHT: u16 = 14;
-const MIN_LCD_ROWS: u16 = 8;
-const COMPACT_CONTROL_ROWS: u16 = 4;
+const LCD_PROPORTION_WIDTH: usize = 28;
+const LCD_PROPORTION_HEIGHT: usize = LCD_PROPORTION_WIDTH * SCREEN_HEIGHT / SCREEN_WIDTH;
+const STACK_HEIGHT: usize = LCD_PROPORTION_HEIGHT + 2 + controls::ART.height;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
@@ -42,11 +47,11 @@ impl View {
     }
 }
 
-pub(super) fn draw(frame: &mut Frame, screen: &Screen) {
+pub(super) fn draw(frame: &mut Frame, screen: &Screen, cell: CellAspect) {
     let window = frame.area();
     let view = View::for_size(window.width, window.height);
     if view == View::Screen {
-        frame.render_widget(Lcd(&screen.pixels), window);
+        frame.render_widget(Lcd(&screen.pixels, cell), window);
         return;
     }
 
@@ -56,7 +61,7 @@ pub(super) fn draw(frame: &mut Frame, screen: &Screen) {
     body.height -= footer.len() as u16;
     let mut game = body;
     if split {
-        game.width = (body.width - 1) / 2;
+        game.width = (u32::from(body.width - 1) * 55 / 100) as u16;
         let explorer = Rect::new(
             game.right() + 1,
             body.y,
@@ -67,20 +72,11 @@ pub(super) fn draw(frame: &mut Frame, screen: &Screen) {
     }
 
     let game_pane = pane("Game Boy", !split || screen.focus == Pane::GameBoy);
-    let mut lcd = game_pane.inner(game);
+    let content = game_pane.inner(game);
     frame.render_widget(game_pane, game);
-    let control_rows =
-        if lcd.height >= controls::HEIGHT + MIN_LCD_ROWS && lcd.width >= controls::WIDTH {
-            controls::HEIGHT
-        } else {
-            COMPACT_CONTROL_ROWS
-        };
-    lcd.height -= control_rows;
-    frame.render_widget(Lcd(&screen.pixels), lcd);
-    frame.render_widget(
-        controls::Controller(&screen.held),
-        Rect::new(lcd.x, lcd.bottom(), lcd.width, control_rows),
-    );
+    let (lcd, controller) = game_sections(content, cell);
+    frame.render_widget(Lcd(&screen.pixels, cell), lcd);
+    frame.render_widget(controls::Controller(&screen.held, cell), controller);
 
     let footer_y = body.bottom();
     for (offset, line) in footer.into_iter().enumerate() {
@@ -89,6 +85,32 @@ pub(super) fn draw(frame: &mut Frame, screen: &Screen) {
             Rect::new(window.x, footer_y + offset as u16, window.width - 1, 1),
         );
     }
+}
+
+fn game_sections(content: Rect, cell: CellAspect) -> (Rect, Rect) {
+    // Fit a fixed-shape stack first so the LCD and controls grow together.
+    let stack_pixels = PixelSize {
+        width: controls::ART.width,
+        height: STACK_HEIGHT,
+    }
+    .fit(content, cell, false);
+    let stack = stack_pixels.centered(content);
+    let controls_height =
+        (stack_pixels.height * controls::ART.height / STACK_HEIGHT).div_ceil(2) as u16;
+    let lcd_width = (stack_pixels.width * LCD_PROPORTION_WIDTH / controls::ART.width).max(1) as u16;
+    let lcd = Rect::new(
+        stack.x + (stack.width - lcd_width) / 2,
+        stack.y,
+        lcd_width,
+        stack.height.saturating_sub(controls_height + 1),
+    );
+    let controls = Rect::new(
+        stack.x,
+        stack.bottom() - controls_height,
+        stack.width,
+        controls_height,
+    );
+    (lcd, controls)
 }
 
 fn pane(title: &'static str, focused: bool) -> Block<'static> {
@@ -147,31 +169,18 @@ fn append_hints<'a>(
     }
 }
 
-struct Lcd<'a>(&'a [u8; SCREEN_WIDTH * SCREEN_HEIGHT]);
+struct Lcd<'a>(&'a [u8; SCREEN_WIDTH * SCREEN_HEIGHT], CellAspect);
 
 impl Widget for Lcd<'_> {
     fn render(self, area: Rect, buffer: &mut Buffer) {
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let (max_width, max_height) = (usize::from(area.width), usize::from(area.height));
-        let width = max_width
-            .min(max_height * SCREEN_WIDTH / (SCREEN_HEIGHT / 2))
-            .min(SCREEN_WIDTH);
-        let height = (width * (SCREEN_HEIGHT / 2)).div_ceil(SCREEN_WIDTH);
-        let left = area.x + ((max_width - width) / 2) as u16;
-        let top = area.y + ((max_height - height) / 2) as u16;
-        for row in 0..height {
-            let upper = row * SCREEN_HEIGHT / height * SCREEN_WIDTH;
-            let lower = (2 * row + 1) * SCREEN_HEIGHT / (2 * height) * SCREEN_WIDTH;
-            for column in 0..width {
-                let x = column * SCREEN_WIDTH / width;
-                buffer[(left + column as u16, top + row as u16)]
-                    .set_symbol("▀")
-                    .set_fg(shade(self.0[upper + x]))
-                    .set_bg(shade(self.0[lower + x]));
-            }
-        }
+        let source = PixelSize {
+            width: SCREEN_WIDTH,
+            height: SCREEN_HEIGHT,
+        };
+        let fitted = source.fit(area, self.1, true);
+        fitted.draw(area, buffer, source, |x, y| {
+            shade(self.0[y * SCREEN_WIDTH + x])
+        });
     }
 }
 
@@ -195,7 +204,9 @@ mod tests {
             held: Default::default(),
             focus: Pane::Explorer,
         };
-        terminal.draw(|frame| draw(frame, &screen)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &screen, CellAspect::default()))
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let gray = Color::Rgb(85, 85, 85);
         let mut pixels = 0;
@@ -207,6 +218,66 @@ mod tests {
                 assert_eq!(cell.symbol(), " ");
             }
         }
-        assert_eq!(pixels, 17 * 8);
+        assert_eq!(pixels, 18 * 8);
+    }
+
+    #[test]
+    fn resizing_hides_explorer_before_controls_and_keeps_controls_wider_than_the_lcd() {
+        let screen = Screen {
+            pixels: [2; SCREEN_WIDTH * SCREEN_HEIGHT],
+            warning: None,
+            held: Default::default(),
+            focus: Pane::GameBoy,
+        };
+        for (width, height, has_explorer, has_controls) in [
+            (80, 24, true, true),
+            (40, 24, false, true),
+            (22, 24, false, false),
+            (80, 10, false, false),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, &screen, CellAspect::default()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let title_row = (0..width)
+                .map(|x| buffer[(x, 0)].symbol())
+                .collect::<String>();
+            assert_eq!(
+                title_row.contains("Explorer"),
+                has_explorer,
+                "at {width}×{height}"
+            );
+
+            let mut lcd_bounds = None;
+            let mut controls_bounds = None;
+            for y in 0..height {
+                for x in 0..width {
+                    let cell = &buffer[(x, y)];
+                    if matches!(cell.symbol(), "▀" | "▄") {
+                        let bounds = if cell.fg == Color::Rgb(85, 85, 85) {
+                            &mut lcd_bounds
+                        } else {
+                            &mut controls_bounds
+                        };
+                        let (left, right, top, bottom) = bounds.get_or_insert((x, x, y, y));
+                        *left = (*left).min(x);
+                        *right = (*right).max(x);
+                        *top = (*top).min(y);
+                        *bottom = (*bottom).max(y);
+                    }
+                }
+            }
+            let (lcd_left, lcd_right, _, lcd_bottom) = lcd_bounds.unwrap();
+            assert_eq!(
+                controls_bounds.is_some(),
+                has_controls,
+                "at {width}×{height}"
+            );
+            if let Some((controls_left, controls_right, controls_top, _)) = controls_bounds {
+                assert!(controls_top > lcd_bottom, "controls touch the LCD");
+                assert!(controls_right - controls_left > lcd_right - lcd_left);
+            }
+        }
     }
 }

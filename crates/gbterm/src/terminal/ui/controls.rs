@@ -4,37 +4,50 @@ use ratatui::style::Color;
 use ratatui::widgets::Widget;
 
 use super::super::{Control, HeldButtons};
+use super::raster::{CellAspect, PixelSize};
 
-pub(super) const WIDTH: u16 = 34;
-pub(super) const HEIGHT: u16 = 8;
-const PIXEL_COLUMNS: usize = WIDTH as usize;
-const PIXEL_ROWS: usize = 2 * HEIGHT as usize;
+pub(super) const ART: PixelSize = PixelSize {
+    width: 44,
+    height: 23,
+};
 
 // Bitmap pixels are highlight (h), face (f), edge (s), shadow (.), or transparent.
 const DPAD: &[&str] = &[
-    "    hhh    ",
-    "   hfffs   ",
-    "   hfffs   ",
-    "hhhfffffsss",
-    "hfffffffffs",
-    "hfffffffffs",
-    "sssfffffsss",
-    "   sfffs   ",
-    "   sfffs   ",
-    "    sss    ",
-    "    ...    ",
+    "      hhh      ",
+    "     hhffs     ",
+    "     hfffs     ",
+    "     hfffs     ",
+    "     hfffs     ",
+    " hhhhfffffssss ",
+    "hhffffffffffffs",
+    "hfffffffffffffs",
+    "hfffffffffffffs",
+    "sssssfffffsssss",
+    "     sfffs     ",
+    "     sfffs     ",
+    "     sfffs     ",
+    "     sssss     ",
+    "      ...      ",
 ];
 const CAP: &[&str] = &[
-    "   hhh   ",
-    " hhhfffs ",
-    "hfffffffs",
-    "hfffffffs",
-    "sfffffffs",
-    " sffffs. ",
-    "  ssss.. ",
-    "   ....  ",
+    "     hhh     ",
+    "   hhhhffs   ",
+    "  hhffffffs  ",
+    " hfffffffffs ",
+    "hfffffffffffs",
+    "hfffffffffffs",
+    "sfffffffffffs",
+    " sffffffffss ",
+    "  ssssssss.. ",
+    "   ........  ",
 ];
-const BAR: &[&str] = &["   hhh ", " hffffs", " ssss  "];
+const BAR: &[&str] = &[
+    "     hhhh  ",
+    "   hhfffs  ",
+    " hhffffs   ",
+    " sfffs.    ",
+    "  sss.     ",
+];
 
 struct Surface {
     highlight: Color,
@@ -80,30 +93,29 @@ impl Surface {
     }
 }
 
-pub(super) struct Controller<'a>(pub &'a HeldButtons);
+pub(super) struct Controller<'a>(pub &'a HeldButtons, pub CellAspect);
 
 impl Widget for Controller<'_> {
     fn render(self, area: Rect, buffer: &mut Buffer) {
-        let (columns, rows) = (area.width.min(WIDTH), area.height.min(HEIGHT));
-        let mut pixels = [[Color::Reset; PIXEL_COLUMNS]; PIXEL_ROWS];
+        let mut pixels = [[Color::Reset; ART.width]; ART.height];
         for (y, row) in DPAD.iter().enumerate() {
             for (x, pixel) in row.bytes().enumerate() {
                 let direction = match (x, y) {
-                    (_, 0..=2) => Some(Control::Up),
-                    (_, 7..) => Some(Control::Down),
-                    (0..=2, _) => Some(Control::Left),
-                    (8.., _) => Some(Control::Right),
+                    (_, 0..=4) => Some(Control::Up),
+                    (_, 10..) => Some(Control::Down),
+                    (0..=4, _) => Some(Control::Left),
+                    (10.., _) => Some(Control::Right),
                     _ => None,
                 };
                 let pressed = direction.is_some_and(|direction| direction.held(self.0));
-                pixels[y + 1][x + 1] = CHARCOAL.pixel(pixel, pressed);
+                pixels[y + 2][x + 1] = CHARCOAL.pixel(pixel, pressed);
             }
         }
         for (control, origin, bitmap, surface) in [
-            (Control::A, (25, 0), CAP, &BURGUNDY),
-            (Control::B, (15, 3), CAP, &BURGUNDY),
-            (Control::Select, (9, 12), BAR, &SLATE),
-            (Control::Start, (20, 12), BAR, &SLATE),
+            (Control::A, (31, 0), CAP, &BURGUNDY),
+            (Control::B, (17, 5), CAP, &BURGUNDY),
+            (Control::Select, (11, 17), BAR, &SLATE),
+            (Control::Start, (25, 17), BAR, &SLATE),
         ] {
             let pressed = control.held(self.0);
             let (left, top) = (origin.0, origin.1 + usize::from(pressed));
@@ -117,27 +129,8 @@ impl Widget for Controller<'_> {
             }
         }
 
-        let left = area.x + (area.width - columns) / 2;
-        let top = area.y + (area.height - rows) / 2;
-        // Sample the centers of the smaller pixel grid for the compact controller.
-        let sample_row = |y| (2 * y + 1) * PIXEL_ROWS / (4 * usize::from(rows));
-        for row in 0..rows {
-            for column in 0..columns {
-                let x = (2 * usize::from(column) + 1) * PIXEL_COLUMNS / (2 * usize::from(columns));
-                let upper = pixels[sample_row(2 * usize::from(row))][x];
-                let lower = pixels[sample_row(2 * usize::from(row) + 1)][x];
-                let cell = &mut buffer[(left + column, top + row)];
-                match (upper, lower) {
-                    (Color::Reset, Color::Reset) => {}
-                    (Color::Reset, lower) => {
-                        cell.set_symbol("▄").set_fg(lower);
-                    }
-                    (upper, lower) => {
-                        cell.set_symbol("▀").set_fg(upper).set_bg(lower);
-                    }
-                }
-            }
-        }
+        ART.fit(area, self.1, false)
+            .draw(area, buffer, ART, |x, y| pixels[y][x]);
     }
 }
 
@@ -147,14 +140,14 @@ mod tests {
 
     #[test]
     fn every_button_changes_the_full_and_compact_artwork() {
-        for area in [Rect::new(0, 0, WIDTH, HEIGHT), Rect::new(0, 0, 22, 4)] {
+        for area in [Rect::new(0, 0, 41, 10), Rect::new(0, 0, 22, 4)] {
             let mut idle = Buffer::empty(area);
-            Controller(&HeldButtons::default()).render(area, &mut idle);
+            Controller(&HeldButtons::default(), CellAspect::default()).render(area, &mut idle);
             for control in Control::ALL {
                 let mut held = HeldButtons::default();
                 held[control as usize] = true;
                 let mut pressed = Buffer::empty(area);
-                Controller(&held).render(area, &mut pressed);
+                Controller(&held, CellAspect::default()).render(area, &mut pressed);
                 assert_ne!(
                     pressed,
                     idle,

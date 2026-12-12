@@ -18,7 +18,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use ratatui::{Terminal, backend::CrosstermBackend};
 
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
-use ui::View;
+use ui::{CellAspect, View};
 
 mod ui;
 
@@ -117,8 +117,20 @@ pub fn play(game: &mut GameBoy, mute: bool) -> io::Result<()> {
     std::thread::scope(|scope| {
         let renderer = scope.spawn(|| {
             let mut display = Terminal::new(CrosstermBackend::new(&mut session.output))?;
+            let mut measured_area = None;
+            let mut cell = CellAspect::default();
             for screen in updates {
-                display.draw(|frame| ui::draw(frame, &screen))?;
+                display.draw(|frame| {
+                    let area = frame.area();
+                    if measured_area != Some(area) {
+                        cell = terminal::window_size()
+                            .ok()
+                            .map(CellAspect::from_window)
+                            .unwrap_or_default();
+                        measured_area = Some(area);
+                    }
+                    ui::draw(frame, &screen, cell);
+                })?;
             }
             io::Result::Ok(())
         });

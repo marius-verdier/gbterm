@@ -20,7 +20,9 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 ## Controls
 
-The grayscale Game Boy screen sits above shaded terminal artwork for the D-pad and buttons. The controls look depressed while held, and the footer shows the key bindings. In the split view, Tab or Shift+Tab switches keyboard focus between Game Boy and Explorer. The active pane has a peach border. The game keeps running while Explorer has focus. A reduced terminal gives the Game Boy the whole width and returns keyboard focus to it. A small terminal displays only the game screen.
+The grayscale LCD and shaded controls scale together. Held controls look depressed, and the footer shows the key bindings. At 80 columns by 22 rows or larger, Explorer sits beside the Game Boy. Tab or Shift+Tab switches keyboard focus, and the active pane has a peach border. At smaller sizes the Game Boy takes the full pane and regains focus. Below 28 columns or 14 rows, only the LCD is drawn.
+
+The LCD maps terminal half-cells directly to the 160 × 144 framebuffer with nearest-neighbor scaling. It uses integer pixel multiples when they fit and accounts for the font's cell proportions when the terminal reports pixel dimensions.
 
 | Key | Action |
 | --- | --- |
