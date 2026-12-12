@@ -8,46 +8,29 @@ use super::raster::{CellAspect, PixelSize};
 
 pub(super) const ART: PixelSize = PixelSize {
     width: 44,
-    height: 23,
+    height: 18,
 };
 
 // Bitmap pixels are highlight (h), face (f), edge (s), shadow (.), or transparent.
 const DPAD: &[&str] = &[
-    "      hhh      ",
-    "     hhffs     ",
-    "     hfffs     ",
-    "     hfffs     ",
-    "     hfffs     ",
-    " hhhhfffffssss ",
-    "hhffffffffffffs",
-    "hfffffffffffffs",
-    "hfffffffffffffs",
-    "sssssfffffsssss",
-    "     sfffs     ",
-    "     sfffs     ",
-    "     sfffs     ",
-    "     sssss     ",
-    "      ...      ",
+    "     hhh     ",
+    "    hhffs    ",
+    "    hfffs    ",
+    "    hfffs    ",
+    " hhhfffffsss ",
+    "hhffffffffffs",
+    "hfffffffffffs",
+    "hfffffffffffs",
+    "ssssfffffssss",
+    "    sfffs    ",
+    "    sfffs    ",
+    "    sssss    ",
+    "     ...     ",
 ];
 const CAP: &[&str] = &[
-    "     hhh     ",
-    "   hhhhffs   ",
-    "  hhffffffs  ",
-    " hfffffffffs ",
-    "hfffffffffffs",
-    "hfffffffffffs",
-    "sfffffffffffs",
-    " sffffffffss ",
-    "  ssssssss.. ",
-    "   ........  ",
+    "  hhhh  ", " hhfffs ", "hffffffs", "hffffffs", "sffffffs", " sffffs ", "  ssss. ", "   ...  ",
 ];
-const BAR: &[&str] = &[
-    "     hhhh  ",
-    "   hhfffs  ",
-    " hhffffs   ",
-    " sfffs.    ",
-    "  sss.     ",
-];
+const BAR: &[&str] = &["  hhh  ", " hfffs ", " ssss. "];
 
 struct Surface {
     highlight: Color,
@@ -101,21 +84,21 @@ impl Widget for Controller<'_> {
         for (y, row) in DPAD.iter().enumerate() {
             for (x, pixel) in row.bytes().enumerate() {
                 let direction = match (x, y) {
-                    (_, 0..=4) => Some(Control::Up),
-                    (_, 10..) => Some(Control::Down),
-                    (0..=4, _) => Some(Control::Left),
-                    (10.., _) => Some(Control::Right),
+                    (_, 0..=3) => Some(Control::Up),
+                    (_, 9..) => Some(Control::Down),
+                    (0..=3, _) => Some(Control::Left),
+                    (9.., _) => Some(Control::Right),
                     _ => None,
                 };
                 let pressed = direction.is_some_and(|direction| direction.held(self.0));
-                pixels[y + 2][x + 1] = CHARCOAL.pixel(pixel, pressed);
+                pixels[y + 1][x + 1] = CHARCOAL.pixel(pixel, pressed);
             }
         }
         for (control, origin, bitmap, surface) in [
-            (Control::A, (31, 0), CAP, &BURGUNDY),
-            (Control::B, (17, 5), CAP, &BURGUNDY),
-            (Control::Select, (11, 17), BAR, &SLATE),
-            (Control::Start, (25, 17), BAR, &SLATE),
+            (Control::A, (34, 2), CAP, &BURGUNDY),
+            (Control::B, (24, 4), CAP, &BURGUNDY),
+            (Control::Select, (15, 14), BAR, &SLATE),
+            (Control::Start, (24, 14), BAR, &SLATE),
         ] {
             let pressed = control.held(self.0);
             let (left, top) = (origin.0, origin.1 + usize::from(pressed));

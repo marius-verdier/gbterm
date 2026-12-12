@@ -24,7 +24,7 @@ const MIN_SPLIT_WIDTH: u16 = 80;
 const MIN_SPLIT_HEIGHT: u16 = 22;
 const MIN_GAME_WIDTH: u16 = 28;
 const MIN_GAME_HEIGHT: u16 = 14;
-const LCD_PROPORTION_WIDTH: usize = 28;
+const LCD_PROPORTION_WIDTH: usize = 36;
 const LCD_PROPORTION_HEIGHT: usize = LCD_PROPORTION_WIDTH * SCREEN_HEIGHT / SCREEN_WIDTH;
 const STACK_HEIGHT: usize = LCD_PROPORTION_HEIGHT + 2 + controls::ART.height;
 
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn resizing_hides_explorer_before_controls_and_keeps_controls_wider_than_the_lcd() {
-        let screen = Screen {
+        let mut screen = Screen {
             pixels: [2; SCREEN_WIDTH * SCREEN_HEIGHT],
             warning: None,
             held: Default::default(),
@@ -231,6 +231,7 @@ mod tests {
         };
         for (width, height, has_explorer, has_controls) in [
             (80, 24, true, true),
+            (160, 60, true, true),
             (40, 24, false, true),
             (22, 24, false, false),
             (80, 10, false, false),
@@ -277,6 +278,23 @@ mod tests {
             if let Some((controls_left, controls_right, controls_top, _)) = controls_bounds {
                 assert!(controls_top > lcd_bottom, "controls touch the LCD");
                 assert!(controls_right - controls_left > lcd_right - lcd_left);
+
+                let resting = buffer.clone();
+                screen.held[Control::A as usize] = true;
+                terminal
+                    .draw(|frame| draw(frame, &screen, CellAspect::default()))
+                    .unwrap();
+                screen.held[Control::A as usize] = false;
+                let pressed = terminal.backend().buffer();
+                let changed = (0..width)
+                    .filter(|&x| (controls_top..height).any(|y| pressed[(x, y)] != resting[(x, y)]))
+                    .collect::<Vec<_>>();
+                let cap_width = changed.last().unwrap() - changed.first().unwrap() + 1;
+                let lcd_width = lcd_right - lcd_left + 1;
+                assert!(
+                    10 * cap_width <= 3 * lcd_width,
+                    "A cap is {cap_width} columns wide for a {lcd_width}-column LCD at {width}×{height}",
+                );
             }
         }
     }
