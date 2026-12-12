@@ -313,5 +313,13 @@ mod tests {
             ink >= 2,
             "the glyph retained only {ink} terminal cells of ink"
         );
+        assert!(
+            terminal.backend().buffer().content().iter().all(|cell| {
+                cell.symbol()
+                    .chars()
+                    .all(|glyph| !('\u{2800}'..='\u{28ff}').contains(&glyph))
+            }),
+            "the LCD uses stippled Braille glyphs for thin strokes",
+        );
     }
 }
