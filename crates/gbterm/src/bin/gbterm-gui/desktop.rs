@@ -252,7 +252,8 @@ impl Display {
 
     fn click_menu(&mut self) -> io::Result<()> {
         if let Some((menu, cursor)) = self.menu.as_ref().zip(self.cursor)
-            && let Some(choice) = menu.choice_at(self.window.inner_size(), cursor)
+            && let Some(choice) =
+                menu.choice_at(self.window.inner_size(), self.window.scale_factor(), cursor)
         {
             self.choose(choice)?;
         }
@@ -307,7 +308,7 @@ impl Display {
             &self.frame,
         );
         if let Some(menu) = &self.menu {
-            menu.draw(&mut buffer, size);
+            menu.draw(&mut buffer, size, self.window.scale_factor());
         }
         self.window.pre_present_notify();
         buffer.present().map_err(window_error)
