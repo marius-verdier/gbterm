@@ -18,10 +18,16 @@ pub struct Output {
     _stream: cpal::Stream,
     producer: Producer<[f32; 2]>,
     errors: mpsc::Receiver<cpal::StreamError>,
-    callback_ran: Arc<AtomicBool>,
+    callback: Arc<CallbackState>,
     last_callback: Instant,
     timeout: Duration,
     pub rate: u32,
+}
+
+#[derive(Default)]
+struct CallbackState {
+    ran: AtomicBool,
+    discard: AtomicBool,
 }
 
 impl Output {
@@ -64,11 +70,11 @@ impl Output {
             producer.push([0.0; 2]).unwrap();
         }
         let (events, errors) = mpsc::sync_channel(1);
-        let callback_ran = Arc::new(AtomicBool::new(false));
-        let signal = callback_ran.clone();
+        let callback = Arc::new(CallbackState::default());
+        let callback_state = callback.clone();
         macro_rules! stream {
             ($sample:ty) => {
-                build::<$sample>(device, config, consumer, signal, events)
+                build::<$sample>(device, config, consumer, callback_state, events)
             };
         }
         let stream = match format {
@@ -90,7 +96,7 @@ impl Output {
             _stream: stream,
             producer,
             errors,
-            callback_ran,
+            callback,
             rate,
             last_callback: Instant::now(),
             timeout: Duration::from_secs_f64((4.0 * capacity as f64 / f64::from(rate)).max(1.0)),
@@ -102,12 +108,20 @@ impl Output {
         if let Ok(error) = self.errors.try_recv() {
             return Err(error.to_string());
         }
-        if self.callback_ran.swap(false, Ordering::Relaxed) {
+        if self.callback.ran.swap(false, Ordering::Relaxed) {
             self.last_callback = Instant::now();
         } else if self.last_callback.elapsed() > self.timeout {
             return Err("audio device stopped responding".into());
         }
+        // A resumed producer waits for the consumer to flush pre-pause samples.
+        if self.callback.discard.load(Ordering::Acquire) {
+            return Ok(0);
+        }
         Ok(self.producer.slots())
+    }
+
+    pub fn discard_queued(&self) {
+        self.callback.discard.store(true, Ordering::Release);
     }
 
     pub fn enqueue(&mut self, frames: &[[f32; 2]]) {
@@ -121,15 +135,15 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &StreamConfig,
     mut consumer: Consumer<[f32; 2]>,
-    signal: Arc<AtomicBool>,
+    callback: Arc<CallbackState>,
     errors: mpsc::SyncSender<cpal::StreamError>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError> {
     let channels = usize::from(config.channels);
     device.build_output_stream(
         config,
         move |data: &mut [T], _| {
-            signal.store(true, Ordering::Relaxed);
-            fill_output(data, channels, &mut consumer);
+            callback.ran.store(true, Ordering::Relaxed);
+            fill_output(data, channels, &mut consumer, &callback.discard);
         },
         move |e| {
             let _ = errors.try_send(e);
@@ -142,7 +156,14 @@ fn fill_output<T: SizedSample + FromSample<f32>>(
     data: &mut [T],
     channels: usize,
     consumer: &mut Consumer<[f32; 2]>,
+    discard: &AtomicBool,
 ) {
+    if discard.load(Ordering::Acquire) {
+        while consumer.pop().is_ok() {}
+        discard.store(false, Ordering::Release);
+        data.fill(T::EQUILIBRIUM);
+        return;
+    }
     for frame in data.chunks_exact_mut(channels) {
         let [left, right] = consumer.pop().unwrap_or([0.0; 2]);
         if channels == 1 {
@@ -164,7 +185,7 @@ mod tests {
         let (mut producer, mut consumer) = RingBuffer::new(2);
         producer.push([0.5, -0.5]).unwrap();
         let mut data = [1.0_f32; 8];
-        fill_output(&mut data, 4, &mut consumer);
+        fill_output(&mut data, 4, &mut consumer, &AtomicBool::new(false));
         assert_eq!(data, [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
@@ -174,7 +195,25 @@ mod tests {
         producer.push([0.0, 1.0]).unwrap();
         producer.push([-1.0, 0.0]).unwrap();
         let mut data = [0_i16; 2];
-        fill_output(&mut data, 1, &mut consumer);
+        fill_output(&mut data, 1, &mut consumer, &AtomicBool::new(false));
         assert_eq!(data, [16384, -16384]);
+    }
+
+    #[test]
+    fn pausing_discards_queued_audio_even_when_the_next_callback_is_short() {
+        let (mut producer, mut consumer) = RingBuffer::new(4);
+        for _ in 0..4 {
+            producer.push([0.5, -0.5]).unwrap();
+        }
+        let discard = AtomicBool::new(true);
+        let mut data = [0_u16; 2];
+        fill_output(&mut data, 2, &mut consumer, &discard);
+        assert_eq!(data, [32768; 2]);
+        assert_eq!(producer.slots(), 4);
+        assert!(!discard.load(Ordering::Acquire));
+
+        producer.push([-1.0, 0.0]).unwrap();
+        fill_output(&mut data, 2, &mut consumer, &discard);
+        assert_eq!(data, [0, 32768]);
     }
 }

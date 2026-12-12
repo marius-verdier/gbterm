@@ -8,7 +8,9 @@ gbterm runs monochrome Game Boy (DMG) ROMs. Build with a Rust toolchain that sup
 cargo run --release -p gbterm --bin gbterm-gui -- rom/pokemon_red.gb
 ```
 
-The desktop window opens at 3× where it fits. Resize it to choose a whole-number scale of the original 160 × 144 image. The image stays centered and sharp, and the window keeps enough space for the native resolution. Close the window to quit and save. Pass `--mute` before the ROM path for silent play.
+The desktop window opens at 3× where it fits. Resize it to choose a whole-number scale of the original 160 × 144 image. The image stays centered and sharp, and the window keeps enough space for the native resolution. Pass `--mute` before the ROM path for silent play.
+
+Press **Esc** to pause. Click **Resume** or **Quit**, or use the arrow keys or **Tab** to select an action and **Enter** to activate it. **Esc** also resumes play. The window close button saves and quits through the same flow. If a save fails, check the path reported in the window title or terminal, then choose **Retry quit**. You can also resume the running session.
 
 ## Terminal play
 
@@ -41,7 +43,7 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 ## Save and resume
 
-Use the game's own save menu, then close the desktop window or quit terminal play with **Esc** or **Ctrl+C**. When the cartridge has battery-backed RAM, both frontends write it to a `.sav` file beside the ROM on exit. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
+Use the game's own save menu, then choose **Quit** in the desktop pause menu, close the desktop window, or quit terminal play with **Esc** or **Ctrl+C**. When the cartridge has battery-backed RAM, both frontends write it to a `.sav` file beside the ROM on exit. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
 
 ## Export frames
 

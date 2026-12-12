@@ -6,12 +6,13 @@ use gb_core::joypad::Button;
 use gbterm::{Framebuffer, GameFile, SCREEN_HEIGHT, SCREEN_WIDTH};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use crate::menu::{Choice, Menu};
 use crate::pixels;
 use crate::worker::{Event, Input, Worker};
 
@@ -60,16 +61,23 @@ impl ApplicationHandler<Event> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
-        let Some(display) = &self.display else {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        let Some(display) = &mut self.display else {
             return;
         };
         match event {
             Event::Frame => display.window.request_redraw(),
             Event::AudioWarning(warning) => {
-                display
-                    .window
-                    .set_title(&format!("{} — {warning}", display.title));
+                display.audio_warning = Some(warning);
+                display.update_title();
+            }
+            Event::Saved => event_loop.exit(),
+            Event::SaveFailed(error) => {
+                eprintln!("gbterm-gui: {error}");
+                display.set_menu(Some(Menu::SaveFailed {
+                    selected: Choice::Quit,
+                    error,
+                }));
             }
         }
     }
@@ -78,26 +86,38 @@ impl ApplicationHandler<Event> for App {
         let Some(display) = self.display.as_mut().filter(|d| d.window.id() == id) else {
             return;
         };
-        match event {
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => event_loop.exit(),
+        let result = match event {
+            WindowEvent::CloseRequested => display.choose(Choice::Quit),
+            WindowEvent::Destroyed => {
+                event_loop.exit();
+                return;
+            }
             WindowEvent::Focused(false) => {
                 let _ = display.worker.input.send(Input::ReleaseAll);
+                Ok(())
             }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } if !event.repeat => {
-                if let Some(button) = button_for(event.physical_key) {
-                    let _ = display
-                        .worker
-                        .input
-                        .send(Input::Button(button, event.state == ElementState::Pressed));
-                }
+            } if !event.repeat => display.key(event.physical_key, event.state),
+            WindowEvent::CursorMoved { position, .. } => {
+                display.cursor = Some(position);
+                Ok(())
             }
+            WindowEvent::CursorLeft { .. } => {
+                display.cursor = None;
+                Ok(())
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => display.click_menu(),
             WindowEvent::ScaleFactorChanged { .. } => {
                 display.window.set_min_inner_size(Some(NATIVE));
                 display.window.request_redraw();
+                Ok(())
             }
             WindowEvent::Resized(size) => {
                 if size.width > 0
@@ -110,14 +130,14 @@ impl ApplicationHandler<Event> for App {
                     ));
                 }
                 display.window.request_redraw();
+                Ok(())
             }
-            WindowEvent::RedrawRequested => {
-                if let Err(error) = display.draw() {
-                    self.error = Some(error);
-                    event_loop.exit();
-                }
-            }
-            _ => {}
+            WindowEvent::RedrawRequested => display.draw(),
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+            event_loop.exit();
         }
     }
 }
@@ -126,6 +146,9 @@ struct Display {
     window: Rc<Window>,
     surface: Surface<Rc<Window>, Rc<Window>>,
     title: String,
+    audio_warning: Option<String>,
+    menu: Option<Menu>,
+    cursor: Option<PhysicalPosition<f64>>,
     worker: Worker,
     frame: Box<Framebuffer>,
 }
@@ -167,13 +190,103 @@ impl Display {
             window,
             surface,
             title,
+            audio_warning: None,
+            menu: None,
+            cursor: None,
             worker,
             frame,
         })
     }
 
+    fn set_menu(&mut self, menu: Option<Menu>) {
+        self.menu = menu;
+        self.update_title();
+        self.window.request_redraw();
+    }
+
+    fn update_title(&self) {
+        let status = match self.menu.as_ref() {
+            Some(Menu::Paused(_)) => Some("Paused"),
+            Some(Menu::Saving) => Some("Saving..."),
+            Some(Menu::SaveFailed { error, .. }) => Some(error.as_str()),
+            None => self.audio_warning.as_deref(),
+        };
+        match status {
+            Some(status) => self.window.set_title(&format!("{} — {status}", self.title)),
+            None => self.window.set_title(&self.title),
+        }
+    }
+
+    fn key(&mut self, key: PhysicalKey, state: ElementState) -> io::Result<()> {
+        if key == PhysicalKey::Code(KeyCode::Escape) && state == ElementState::Pressed {
+            return match self.menu {
+                Some(Menu::Saving) => Ok(()),
+                Some(_) => self.choose(Choice::Resume),
+                None => {
+                    self.send(Input::Pause)?;
+                    self.set_menu(Some(Menu::Paused(Choice::Resume)));
+                    Ok(())
+                }
+            };
+        }
+        if let Some(menu) = &mut self.menu {
+            if state == ElementState::Pressed {
+                match key {
+                    PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::Tab) => {
+                        menu.cycle();
+                        self.window.request_redraw();
+                    }
+                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) => {
+                        if let Some(choice) = menu.selected() {
+                            return self.choose(choice);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some(button) = button_for(key) {
+            self.send(Input::Button(button, state == ElementState::Pressed))?;
+        }
+        Ok(())
+    }
+
+    fn click_menu(&mut self) -> io::Result<()> {
+        if let Some((menu, cursor)) = self.menu.as_ref().zip(self.cursor)
+            && let Some(choice) = menu.choice_at(self.window.inner_size(), cursor)
+        {
+            self.choose(choice)?;
+        }
+        Ok(())
+    }
+
+    fn choose(&mut self, choice: Choice) -> io::Result<()> {
+        if matches!(self.menu, Some(Menu::Saving)) {
+            return Ok(());
+        }
+        match choice {
+            Choice::Resume => {
+                self.send(Input::Resume)?;
+                self.set_menu(None);
+            }
+            Choice::Quit => {
+                self.send(Input::SaveAndQuit)?;
+                self.set_menu(Some(Menu::Saving));
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&self, input: Input) -> io::Result<()> {
+        self.worker
+            .input
+            .send(input)
+            .map_err(|_| io::Error::other("emulation worker stopped unexpectedly"))
+    }
+
     fn draw(&mut self) -> io::Result<()> {
-        if let Ok(frame) = self.worker.frames.try_recv() {
+        if let Ok(frame) = self.worker.frames.try_recv()
+            && self.menu.is_none()
+        {
             self.frame = frame;
         }
         let size = self.window.inner_size();
@@ -193,6 +306,9 @@ impl Display {
             size.height as usize,
             &self.frame,
         );
+        if let Some(menu) = &self.menu {
+            menu.draw(&mut buffer, size);
+        }
         self.window.pre_present_notify();
         buffer.present().map_err(window_error)
     }

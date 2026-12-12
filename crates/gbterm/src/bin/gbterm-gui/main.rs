@@ -4,6 +4,8 @@ use std::process::ExitCode;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod desktop;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod menu;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod pixels;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker;

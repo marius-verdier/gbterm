@@ -53,6 +53,20 @@ impl Playback {
         self.warning.as_ref()
     }
 
+    pub fn pause(&self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(output) = &self.audio {
+            output.discard_queued();
+        }
+    }
+
+    pub fn resume(&mut self) {
+        // Time spent paused must never become an emulation budget.
+        self.clock = Instant::now();
+        self.cycles = 0;
+        self.discarded_cycles = 0;
+    }
+
     pub fn advance(&mut self, game: &mut GameBoy) -> Update {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let (budget, warning_changed) = self.audio_budget(game);
@@ -106,9 +120,7 @@ impl Playback {
                 self.audio = None;
                 game.set_audio_sample_rate(0);
                 self.warning = Some(Arc::from(format!("Sound unavailable: {error}")));
-                self.clock = Instant::now();
-                self.cycles = 0;
-                self.discarded_cycles = 0;
+                self.resume();
                 (None, true)
             }
         }
