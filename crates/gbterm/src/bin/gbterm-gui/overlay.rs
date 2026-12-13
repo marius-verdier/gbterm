@@ -15,8 +15,8 @@ pub(crate) struct Rect {
     pub height: usize,
 }
 
-#[cfg(target_os = "linux")]
 impl Rect {
+    #[cfg(target_os = "linux")]
     pub(crate) fn outset(self, amount: usize) -> Self {
         Self {
             x: self.x - amount,
@@ -26,6 +26,7 @@ impl Rect {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn inset(self, amount: usize) -> Self {
         Self {
             x: self.x + amount,
@@ -122,7 +123,6 @@ pub(crate) fn blend(background: u32, foreground: u32, alpha: u8) -> u32 {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn notification(
     target: &mut [u32],
     size: winit::dpi::PhysicalSize<u32>,

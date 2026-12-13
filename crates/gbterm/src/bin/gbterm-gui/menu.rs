@@ -10,6 +10,7 @@ const BUTTON_BORDER: u32 = 0x8e8186;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
     Resume,
+    Settings,
     Quit,
     RetrySave,
 }
@@ -25,12 +26,12 @@ pub(crate) enum Menu {
 }
 
 impl Menu {
-    fn choices(&self) -> [Choice; 2] {
-        let action = match self {
-            Self::SaveFailed { retry, .. } => *retry,
-            _ => Choice::Quit,
-        };
-        [action, Choice::Resume]
+    fn choices(&self) -> Vec<Choice> {
+        match self {
+            Self::SaveFailed { retry, .. } => vec![*retry, Choice::Resume],
+            Self::Paused(_) => vec![Choice::Quit, Choice::Resume, Choice::Settings],
+            Self::Saving => vec![],
+        }
     }
 
     pub fn selected(&self) -> Option<Choice> {
@@ -40,10 +41,12 @@ impl Menu {
         }
     }
 
-    pub fn cycle(&mut self) {
-        let [action, resume] = self.choices();
+    pub fn cycle(&mut self, backwards: bool) {
+        let choices = self.choices();
         if let Self::Paused(selected) | Self::SaveFailed { selected, .. } = self {
-            *selected = if *selected == resume { action } else { resume };
+            let current = choices.iter().position(|c| c == selected).unwrap_or(0);
+            let step = if backwards { choices.len() - 1 } else { 1 };
+            *selected = choices[(current + step) % choices.len()];
         }
     }
 
@@ -124,11 +127,12 @@ impl Menu {
                         canvas.rounded_rect(button, button_radius, PLUM, 255);
                         ("Resume", 0xfffaf6)
                     }
-                    Choice::Quit | Choice::RetrySave => {
+                    Choice::Settings | Choice::Quit | Choice::RetrySave => {
                         canvas.rounded_rect(button, button_radius, BUTTON_BORDER, 255);
                         canvas.rounded_rect(button.inset(line), button_radius - line, PANEL, 255);
                         let label = match (self, choice) {
                             (_, Choice::RetrySave) => "Retry save",
+                            (_, Choice::Settings) => "Settings…",
                             (Self::SaveFailed { .. }, _) => "Retry quit",
                             _ => "Quit",
                         };
@@ -154,7 +158,7 @@ impl Layout {
             return None;
         }
         let (panel_height, button_y) = match menu {
-            Menu::Paused(_) => (100.0, 50.0),
+            Menu::Paused(_) => (144.0, 94.0),
             Menu::Saving => (56.0, 50.0),
             Menu::SaveFailed { .. } => (122.0, 72.0),
         };
@@ -177,10 +181,11 @@ impl Layout {
         })
     }
 
-    fn buttons(&self) -> [Rect; 2] {
+    fn buttons(&self) -> [Rect; 3] {
         [
             self.region(16.0, self.button_y, 92.0, 34.0),
             self.region(118.0, self.button_y, 98.0, 34.0),
+            self.region(16.0, 50.0, 200.0, 34.0),
         ]
     }
 
@@ -213,15 +218,33 @@ mod tests {
     }
 
     #[test]
+    fn pause_menu_exposes_settings_with_keyboard_and_pointer() {
+        let mut menu = Menu::Paused(Choice::Resume);
+        menu.cycle(false);
+        assert_eq!(menu.selected(), Some(Choice::Settings));
+        let size = PhysicalSize::new(160, 144);
+        let mut pixels = vec![0; 160 * 144];
+        menu.draw(&mut pixels, size, 2.0);
+        let rect = Layout::new(&menu, size, 2.).unwrap().buttons()[2];
+        let point = PhysicalPosition::new(
+            (rect.x + rect.width / 2) as f64,
+            (rect.y + rect.height / 2) as f64,
+        );
+        assert_eq!(menu.choice_at(size, 2., point), Some(Choice::Settings));
+        menu.cycle(true);
+        assert_eq!(menu.selected(), Some(Choice::Resume));
+    }
+
+    #[test]
     fn retrying_an_autosave_never_selects_quit() {
         let mut menu = Menu::SaveFailed {
             selected: Choice::RetrySave,
             retry: Choice::RetrySave,
             error: "write failed".into(),
         };
-        menu.cycle();
+        menu.cycle(false);
         assert_eq!(menu.selected(), Some(Choice::Resume));
-        menu.cycle();
+        menu.cycle(false);
         assert_eq!(menu.selected(), Some(Choice::RetrySave));
         let size = PhysicalSize::new(480, 432);
         let button = Layout::new(&menu, size, 1.0).unwrap().buttons()[0];

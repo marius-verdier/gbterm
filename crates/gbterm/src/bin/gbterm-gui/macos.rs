@@ -1,4 +1,4 @@
-use muda::accelerator::{Accelerator, Code, Modifiers};
+use muda::accelerator::Accelerator;
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem as Native, Submenu};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
@@ -7,87 +7,95 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::worker::Event;
 
+use crate::bindings::{ACTIONS, Action, Settings, Shortcut};
+
+pub(crate) enum MenuMode {
+    Game,
+    Settings,
+    Disabled,
+}
+
 pub(crate) struct MenuBar {
     _root: Menu,
-    pause: MenuItem,
-    mute: MenuItem,
-    quit: MenuItem,
+    items: [MenuItem; 5],
+}
+
+fn accelerator(shortcut: Shortcut) -> Accelerator {
+    shortcut.name().parse().expect("validated shortcut")
 }
 
 impl MenuBar {
-    pub fn install(events: EventLoopProxy<Event>) -> muda::Result<Self> {
-        let command = Modifiers::SUPER;
-        // Route Quit through the same save acknowledgment as the window close button.
-        let quit = MenuItem::with_id(
-            "quit",
-            "Quit gbterm",
-            true,
-            Some(Accelerator::new(Some(command), Code::KeyQ)),
-        );
+    pub fn install(events: EventLoopProxy<Event>, settings: Settings) -> muda::Result<Self> {
+        let items = ACTIONS.map(|action| {
+            let title = match action {
+                Action::Settings => "Settings…",
+                Action::Pause => "Pause",
+                Action::Mute => "Mute",
+                Action::Fullscreen => "Enter Full Screen",
+                Action::Quit => "Quit gbterm",
+            };
+            MenuItem::with_id(
+                action.id(),
+                title,
+                true,
+                Some(accelerator(settings.shortcuts[action as usize])),
+            )
+        });
+        let [settings, pause, mute, fullscreen, quit] = &items;
         let app = Submenu::with_items(
             "gbterm",
             true,
             &[
                 &Native::about(Some("About gbterm"), None),
                 &Native::separator(),
+                settings,
+                &Native::separator(),
                 &Native::hide(Some("Hide gbterm")),
                 &Native::hide_others(None),
                 &Native::show_all(None),
                 &Native::separator(),
-                &quit,
+                quit,
             ],
         )?;
         let file = Submenu::with_items("File", true, &[&Native::close_window(None)])?;
-        let pause = MenuItem::with_id(
-            "pause",
-            "Pause",
-            true,
-            Some(Accelerator::new(Some(command), Code::KeyP)),
-        );
-        let mute = MenuItem::with_id(
-            "mute",
-            "Mute",
-            true,
-            Some(Accelerator::new(
-                Some(command | Modifiers::SHIFT),
-                Code::KeyM,
-            )),
-        );
-        let emulation = Submenu::with_items("Emulation", true, &[&pause, &mute])?;
+        let emulation = Submenu::with_items("Emulation", true, &[pause, mute])?;
         let window = Submenu::with_items(
             "Window",
             true,
-            &[
-                &Native::minimize(None),
-                &Native::maximize(None),
-                &Native::fullscreen(None),
-            ],
+            &[&Native::minimize(None), &Native::maximize(None), fullscreen],
         )?;
         let root = Menu::with_items(&[&app, &file, &emulation, &window])?;
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let action = match event.id.0.as_str() {
-                "pause" => Event::TogglePause,
-                "mute" => Event::ToggleMute,
-                "quit" => Event::Quit,
-                _ => return,
-            };
-            let _ = events.send_event(action);
+            if let Some(action) = ACTIONS.into_iter().find(|action| action.id() == event.id.0) {
+                let _ = events.send_event(Event::Action(action));
+            }
         }));
         root.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
-        Ok(Self {
-            _root: root,
-            pause,
-            mute,
-            quit,
-        })
+        Ok(Self { _root: root, items })
     }
 
-    pub fn update(&self, paused: bool, muted: bool, saving: bool) {
-        self.pause.set_text(if paused { "Resume" } else { "Pause" });
-        self.mute.set_text(if muted { "Unmute" } else { "Mute" });
-        for item in [&self.pause, &self.mute, &self.quit] {
-            item.set_enabled(!saving);
+    pub fn shortcuts(&self, settings: Settings) -> muda::Result<()> {
+        for (item, shortcut) in self.items.iter().zip(settings.shortcuts) {
+            item.set_accelerator(Some(accelerator(shortcut)))?;
+        }
+        Ok(())
+    }
+
+    pub fn update(&self, paused: bool, muted: bool, fullscreen: bool, mode: MenuMode) {
+        self.items[Action::Pause as usize].set_text(if paused { "Resume" } else { "Pause" });
+        self.items[Action::Mute as usize].set_text(if muted { "Unmute" } else { "Mute" });
+        self.items[Action::Fullscreen as usize].set_text(if fullscreen {
+            "Exit Full Screen"
+        } else {
+            "Enter Full Screen"
+        });
+        for (action, item) in ACTIONS.into_iter().zip(&self.items) {
+            item.set_enabled(match mode {
+                MenuMode::Game => true,
+                MenuMode::Settings => matches!(action, Action::Settings | Action::Quit),
+                MenuMode::Disabled => false,
+            });
         }
     }
 }
