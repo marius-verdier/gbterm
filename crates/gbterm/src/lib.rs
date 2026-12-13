@@ -7,6 +7,8 @@ use gb_core::gameboy::GameBoy;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod audio;
 #[cfg(unix)]
+mod autosave;
+#[cfg(unix)]
 mod battery_save;
 #[cfg(unix)]
 pub mod playback;
@@ -44,6 +46,7 @@ pub struct GameFile {
     pub title: String,
     rom: std::path::PathBuf,
     save: std::path::PathBuf,
+    autosave: autosave::Autosave,
 }
 
 #[cfg(unix)]
@@ -53,14 +56,11 @@ impl GameFile {
         let save = battery_save::path_for(rom);
         battery_save::load(&mut game, rom, &save)?;
         Ok(Self {
+            autosave: autosave::Autosave::new(&game),
             game,
             title,
             rom: rom.to_owned(),
             save,
         })
-    }
-
-    pub fn save(&self) -> io::Result<()> {
-        battery_save::write(&self.game, &self.rom, &self.save)
     }
 }
