@@ -9,7 +9,13 @@ use winit::event_loop::EventLoopProxy;
 
 pub(crate) enum Event {
     Frame,
-    AudioWarning(String),
+    AudioWarning(Option<String>),
+    #[cfg(target_os = "macos")]
+    TogglePause,
+    #[cfg(target_os = "macos")]
+    ToggleMute,
+    #[cfg(target_os = "macos")]
+    Quit,
     Saved,
     SaveFailed(String),
 }
@@ -19,6 +25,8 @@ pub(crate) enum Input {
     ReleaseAll,
     Pause,
     Resume,
+    #[cfg(target_os = "macos")]
+    Mute(bool),
     SaveAndQuit,
     Shutdown,
 }
@@ -63,7 +71,9 @@ fn run(
     mut notify: impl FnMut(Event) -> bool,
 ) -> io::Result<()> {
     let mut playback = Playback::new(&mut file.game, mute);
-    report_audio_warning(&playback, &mut notify);
+    if playback.warning().is_some() {
+        report_audio_warning(&playback, &mut notify);
+    }
     let mut paused = false;
     let mut wait = Duration::ZERO;
 
@@ -90,6 +100,13 @@ fn run(
             Ok(Input::Resume) if paused => {
                 playback.resume();
                 paused = false;
+            }
+            #[cfg(target_os = "macos")]
+            Ok(Input::Mute(muted)) => {
+                drop(playback);
+                file.game.set_audio_sample_rate(0);
+                playback = Playback::new(&mut file.game, muted);
+                report_audio_warning(&playback, &mut notify);
             }
             Ok(Input::SaveAndQuit) => {
                 release_buttons(&mut file.game);
@@ -153,8 +170,10 @@ fn release_buttons(game: &mut GameBoy) {
 fn report_audio_warning(playback: &Playback, notify: &mut impl FnMut(Event) -> bool) {
     if let Some(warning) = playback.warning() {
         eprintln!("gbterm-gui: {warning}");
-        notify(Event::AudioWarning(warning.to_string()));
     }
+    notify(Event::AudioWarning(
+        playback.warning().map(|warning| warning.to_string()),
+    ));
 }
 
 #[cfg(test)]

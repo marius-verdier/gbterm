@@ -2,9 +2,15 @@ use std::io;
 use std::process::ExitCode;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod desktop;
+mod config;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod desktop;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
 mod menu;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod overlay;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod pixels;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

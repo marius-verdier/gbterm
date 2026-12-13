@@ -10,7 +10,33 @@ cargo run --release -p gbterm --bin gbterm-gui -- rom/pokemon_red.gb
 
 The desktop window opens at 3× where it fits. Resize it to choose a whole-number scale of the original 160 × 144 image. The image stays centered and sharp, and the window keeps enough space for the native resolution. Pass `--mute` before the ROM path for silent play.
 
-Press **Esc** to pause. Click **Resume** or **Quit**, or use the arrow keys or **Tab** to select an action and **Enter** to activate it. **Esc** also resumes play. The window close button saves and quits through the same flow. If a save fails, check the path reported in the window title or terminal, then choose **Retry quit**. You can also resume the running session.
+On **macOS**, use the menu bar or these shortcuts.
+
+| Action | Shortcut |
+|---|---|
+| Pause or resume | ⌘P |
+| Mute or unmute | ⇧⌘M |
+| Toggle full screen | ⌃⌘F |
+| Leave full screen | Esc |
+| Close the game or quit | ⌘W or ⌘Q |
+
+The **Emulation** menu shows the available actions. A paused game stays visible with **Paused** in the window title. If saving fails on exit, correct the problem and choose **Retry**, or choose **Cancel** to keep the session open.
+
+On **Linux**, press **Esc** to open the pause menu. Click **Resume** or **Quit**, or use the arrow keys or **Tab** and **Enter**. **Esc** also resumes play. If saving fails, check the path in the window title or terminal, then choose **Retry quit** or **Resume**.
+
+### Desktop preferences
+
+Switching away releases held buttons and pauses the game by default. Returning resumes an automatic pause. A manual pause lasts until you resume.
+
+All ROMs share `~/.config/gbterm/config.toml` (or `$XDG_CONFIG_HOME/gbterm/config.toml` when set to an absolute path). The macOS mute command saves your preference there. Launching with `--mute` keeps audio changes local to that session. To keep playing in the background, set `pause_on_focus_loss` to `false` and restart gbterm.
+
+```toml
+[audio]
+muted = false
+
+[emulation]
+pause_on_focus_loss = true
+```
 
 ## Terminal play
 
@@ -43,7 +69,7 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 ## Save and resume
 
-Use the game's own save menu, then choose **Quit** in the desktop pause menu, close the desktop window, or quit terminal play with **Esc** or **Ctrl+C**. When the cartridge has battery-backed RAM, both frontends write it to a `.sav` file beside the ROM on exit. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
+Use the game's own save menu, then quit the desktop app, close the window, or quit terminal play with **Esc** or **Ctrl+C**. When the cartridge has battery-backed RAM, both frontends write it to a `.sav` file beside the ROM on exit. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
 
 ## Export frames
 

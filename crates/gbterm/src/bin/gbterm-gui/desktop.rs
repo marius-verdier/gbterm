@@ -2,16 +2,24 @@ use std::io;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use crate::config::Preferences;
 use gb_core::joypad::Button;
 use gbterm::{Framebuffer, GameFile, SCREEN_HEIGHT, SCREEN_WIDTH};
 use softbuffer::{Context, Surface};
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
+#[cfg(target_os = "linux")]
+use winit::{dpi::PhysicalPosition, event::MouseButton};
+#[cfg(target_os = "macos")]
+use winit::{event_loop::ControlFlow, platform::macos::EventLoopBuilderExtMacOS};
 
+#[cfg(target_os = "linux")]
 use crate::menu::{Choice, Menu};
 use crate::pixels;
 use crate::worker::{Event, Input, Worker};
@@ -19,9 +27,10 @@ use crate::worker::{Event, Input, Worker};
 const NATIVE: PhysicalSize<u32> = PhysicalSize::new(SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32);
 
 pub(crate) fn run(file: GameFile, mute: bool) -> io::Result<()> {
-    let events = EventLoop::<Event>::with_user_event()
-        .build()
-        .map_err(window_error)?;
+    let mut builder = EventLoop::<Event>::with_user_event();
+    #[cfg(target_os = "macos")]
+    builder.with_default_menu(false);
+    let events = builder.build().map_err(window_error)?;
     let mut app = App {
         pending: Some(file),
         display: None,
@@ -65,19 +74,39 @@ impl ApplicationHandler<Event> for App {
         let Some(display) = &mut self.display else {
             return;
         };
-        match event {
-            Event::Frame => display.window.request_redraw(),
+        let result = match event {
+            Event::Frame => return display.window.request_redraw(),
             Event::AudioWarning(warning) => {
-                display.audio_warning = Some(warning);
-                display.update_title();
+                display.audio_warning = warning;
+                return display.update_title();
             }
-            Event::Saved => event_loop.exit(),
-            Event::SaveFailed(error) => {
-                eprintln!("gbterm-gui: {error}");
-                display.set_menu(Some(Menu::SaveFailed {
-                    selected: Choice::Quit,
-                    error,
-                }));
+            Event::Saved => return event_loop.exit(),
+            Event::SaveFailed(error) => display.save_failed(error),
+            #[cfg(target_os = "macos")]
+            Event::TogglePause => display.toggle_pause(),
+            #[cfg(target_os = "macos")]
+            Event::ToggleMute => display.toggle_mute(),
+            #[cfg(target_os = "macos")]
+            Event::Quit => display.quit(),
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+            event_loop.exit();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(display) = &mut self.display else {
+            return;
+        };
+        if let Some((_, deadline)) = display.notice {
+            if Instant::now() < deadline {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            } else {
+                display.notice = None;
+                display.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
             }
         }
     }
@@ -87,13 +116,15 @@ impl ApplicationHandler<Event> for App {
             return;
         };
         let result = match event {
-            WindowEvent::CloseRequested => display.choose(Choice::Quit),
+            WindowEvent::CloseRequested => display.quit(),
             WindowEvent::Destroyed => {
                 event_loop.exit();
                 return;
             }
-            WindowEvent::Focused(false) => {
-                let _ = display.worker.input.send(Input::ReleaseAll);
+            WindowEvent::Focused(focused) => display.focus(focused),
+            #[cfg(target_os = "macos")]
+            WindowEvent::ModifiersChanged(modifiers) => {
+                display.command_held = modifiers.state().super_key();
                 Ok(())
             }
             WindowEvent::KeyboardInput {
@@ -101,14 +132,17 @@ impl ApplicationHandler<Event> for App {
                 is_synthetic: false,
                 ..
             } if !event.repeat => display.key(event.physical_key, event.state),
+            #[cfg(target_os = "linux")]
             WindowEvent::CursorMoved { position, .. } => {
                 display.cursor = Some(position);
                 Ok(())
             }
+            #[cfg(target_os = "linux")]
             WindowEvent::CursorLeft { .. } => {
                 display.cursor = None;
                 Ok(())
             }
+            #[cfg(target_os = "linux")]
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
@@ -142,12 +176,40 @@ impl ApplicationHandler<Event> for App {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayState {
+    Playing,
+    Paused,
+    FocusPaused,
+}
+
+impl PlayState {
+    fn on_focus(self, focused: bool, auto_pause: bool) -> Self {
+        match (self, focused) {
+            (Self::Playing, false) if auto_pause => Self::FocusPaused,
+            (Self::FocusPaused, true) => Self::Playing,
+            _ => self,
+        }
+    }
+}
+
 struct Display {
     window: Rc<Window>,
     surface: Surface<Rc<Window>, Rc<Window>>,
     title: String,
     audio_warning: Option<String>,
+    state: PlayState,
+    saving: bool,
+    preferences: Preferences,
+    #[cfg(target_os = "macos")]
+    bar: crate::macos::MenuBar,
+    #[cfg(target_os = "macos")]
+    command_held: bool,
+    #[cfg(target_os = "macos")]
+    notice: Option<(&'static str, Instant)>,
+    #[cfg(target_os = "linux")]
     menu: Option<Menu>,
+    #[cfg(target_os = "linux")]
     cursor: Option<PhysicalPosition<f64>>,
     worker: Worker,
     frame: Box<Framebuffer>,
@@ -184,32 +246,59 @@ impl Display {
         let context = Context::new(window.clone()).map_err(window_error)?;
         let surface = Surface::new(&context, window.clone()).map_err(window_error)?;
         let frame = Box::new(*file.game.framebuffer());
-        let worker = Worker::start(file, mute, events)?;
+        let preferences = Preferences::load(mute);
+        #[cfg(target_os = "macos")]
+        let bar = crate::macos::MenuBar::install(events.clone()).map_err(window_error)?;
+        #[cfg(target_os = "macos")]
+        bar.update(false, preferences.muted, false);
+        let worker = Worker::start(file, preferences.muted, events)?;
         window.request_redraw();
         Ok(Self {
             window,
             surface,
             title,
             audio_warning: None,
+            state: PlayState::Playing,
+            saving: false,
+            preferences,
+            #[cfg(target_os = "macos")]
+            bar,
+            #[cfg(target_os = "macos")]
+            command_held: false,
+            #[cfg(target_os = "macos")]
+            notice: None,
+            #[cfg(target_os = "linux")]
             menu: None,
+            #[cfg(target_os = "linux")]
             cursor: None,
             worker,
             frame,
         })
     }
 
-    fn set_menu(&mut self, menu: Option<Menu>) {
-        self.menu = menu;
+    fn refresh(&self) {
+        #[cfg(target_os = "macos")]
+        self.bar.update(
+            self.state != PlayState::Playing,
+            self.preferences.muted,
+            self.saving,
+        );
         self.update_title();
         self.window.request_redraw();
     }
 
     fn update_title(&self) {
-        let status = match self.menu.as_ref() {
-            Some(Menu::Paused(_)) => Some("Paused"),
-            Some(Menu::Saving) => Some("Saving..."),
-            Some(Menu::SaveFailed { error, .. }) => Some(error.as_str()),
-            None => self.audio_warning.as_deref(),
+        #[cfg(target_os = "linux")]
+        if let Some(Menu::SaveFailed { error, .. }) = &self.menu {
+            self.window.set_title(&format!("{} — {error}", self.title));
+            return;
+        }
+        let status = if self.saving {
+            Some("Saving…")
+        } else if self.state != PlayState::Playing {
+            Some("Paused")
+        } else {
+            self.audio_warning.as_deref()
         };
         match status {
             Some(status) => self.window.set_title(&format!("{} — {status}", self.title)),
@@ -217,20 +306,125 @@ impl Display {
         }
     }
 
-    fn key(&mut self, key: PhysicalKey, state: ElementState) -> io::Result<()> {
-        if key == PhysicalKey::Code(KeyCode::Escape) && state == ElementState::Pressed {
-            return match self.menu {
-                Some(Menu::Saving) => Ok(()),
-                Some(_) => self.choose(Choice::Resume),
-                None => {
-                    self.send(Input::Pause)?;
-                    self.set_menu(Some(Menu::Paused(Choice::Resume)));
-                    Ok(())
-                }
-            };
+    fn focus(&mut self, focused: bool) -> io::Result<()> {
+        if !focused {
+            #[cfg(target_os = "macos")]
+            {
+                self.command_held = false;
+            }
+            if !self.saving {
+                self.send(Input::ReleaseAll)?;
+            }
         }
-        if let Some(menu) = &mut self.menu {
-            if state == ElementState::Pressed {
+        let next = self
+            .state
+            .on_focus(focused, self.preferences.pause_on_focus_loss);
+        if next != self.state && !self.saving {
+            self.set_state(next)?;
+        }
+        Ok(())
+    }
+
+    fn set_state(&mut self, state: PlayState) -> io::Result<()> {
+        self.send(if state == PlayState::Playing {
+            Input::Resume
+        } else {
+            Input::Pause
+        })?;
+        self.state = state;
+        #[cfg(target_os = "linux")]
+        {
+            self.menu = (state == PlayState::Paused).then_some(Menu::Paused(Choice::Resume));
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    fn toggle_pause(&mut self) -> io::Result<()> {
+        if self.saving {
+            return Ok(());
+        }
+        match self.state {
+            PlayState::Playing => self.set_state(PlayState::Paused),
+            _ => self.set_state(PlayState::Playing),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn toggle_mute(&mut self) -> io::Result<()> {
+        if self.saving {
+            return Ok(());
+        }
+        if let Err(error) = self.preferences.toggle_mute() {
+            eprintln!("gbterm-gui: could not save mute preference: {error}");
+        }
+        let muted = self.preferences.muted;
+        self.send(Input::Mute(muted))?;
+        let message = if muted { "Muted" } else { "Unmuted" };
+        self.notice = Some((message, Instant::now() + Duration::from_secs(2)));
+        self.refresh();
+        Ok(())
+    }
+
+    fn quit(&mut self) -> io::Result<()> {
+        if !self.saving {
+            self.send(Input::SaveAndQuit)?;
+            self.saving = true;
+            #[cfg(target_os = "linux")]
+            {
+                self.menu = Some(Menu::Saving);
+            }
+            self.refresh();
+        }
+        Ok(())
+    }
+
+    fn save_failed(&mut self, error: String) -> io::Result<()> {
+        eprintln!("gbterm-gui: {error}");
+        self.saving = false;
+        #[cfg(target_os = "macos")]
+        {
+            if crate::macos::retry_save(&error) {
+                return self.quit();
+            }
+            // The worker remains paused on failure. Restore the pre-quit pause intent.
+            self.set_state(self.state.on_focus(
+                self.window.has_focus(),
+                self.preferences.pause_on_focus_loss,
+            ))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.state = PlayState::Paused;
+            self.menu = Some(Menu::SaveFailed {
+                selected: Choice::Quit,
+                error,
+            });
+            self.refresh();
+            Ok(())
+        }
+    }
+
+    fn key(&mut self, key: PhysicalKey, state: ElementState) -> io::Result<()> {
+        if self.saving {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if state == ElementState::Pressed {
+            if key == PhysicalKey::Code(KeyCode::Escape) && self.window.fullscreen().is_some() {
+                self.window.set_fullscreen(None);
+                return Ok(());
+            }
+            if self.command_held {
+                return Ok(());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if state == ElementState::Pressed {
+            if key == PhysicalKey::Code(KeyCode::Escape) {
+                return self.toggle_pause();
+            }
+            if let Some(menu) = &mut self.menu {
                 match key {
                     PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::Tab) => {
                         menu.cycle();
@@ -244,12 +438,16 @@ impl Display {
                     _ => {}
                 }
             }
-        } else if let Some(button) = button_for(key) {
+        }
+        if self.state == PlayState::Playing
+            && let Some(button) = button_for(key)
+        {
             self.send(Input::Button(button, state == ElementState::Pressed))?;
         }
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn click_menu(&mut self) -> io::Result<()> {
         if let Some((menu, cursor)) = self.menu.as_ref().zip(self.cursor)
             && let Some(choice) =
@@ -260,21 +458,12 @@ impl Display {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn choose(&mut self, choice: Choice) -> io::Result<()> {
-        if matches!(self.menu, Some(Menu::Saving)) {
-            return Ok(());
-        }
         match choice {
-            Choice::Resume => {
-                self.send(Input::Resume)?;
-                self.set_menu(None);
-            }
-            Choice::Quit => {
-                self.send(Input::SaveAndQuit)?;
-                self.set_menu(Some(Menu::Saving));
-            }
+            Choice::Resume => self.set_state(PlayState::Playing),
+            Choice::Quit => self.quit(),
         }
-        Ok(())
     }
 
     fn send(&self, input: Input) -> io::Result<()> {
@@ -286,7 +475,8 @@ impl Display {
 
     fn draw(&mut self) -> io::Result<()> {
         if let Ok(frame) = self.worker.frames.try_recv()
-            && self.menu.is_none()
+            && self.state == PlayState::Playing
+            && !self.saving
         {
             self.frame = frame;
         }
@@ -307,6 +497,11 @@ impl Display {
             size.height as usize,
             &self.frame,
         );
+        #[cfg(target_os = "macos")]
+        if let Some((message, _)) = self.notice {
+            crate::overlay::notification(&mut buffer, size, self.window.scale_factor(), message);
+        }
+        #[cfg(target_os = "linux")]
         if let Some(menu) = &self.menu {
             menu.draw(&mut buffer, size, self.window.scale_factor());
         }
@@ -331,4 +526,18 @@ fn button_for(key: PhysicalKey) -> Option<Button> {
 
 fn window_error(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlayState::*;
+
+    #[test]
+    fn focus_only_resumes_an_automatic_pause() {
+        assert_eq!(Playing.on_focus(false, true), FocusPaused);
+        assert_eq!(FocusPaused.on_focus(true, true), Playing);
+        assert_eq!(Paused.on_focus(false, true).on_focus(true, true), Paused);
+        assert_eq!(Playing.on_focus(false, false), Playing);
+        assert_eq!(Paused.on_focus(true, false), Paused);
+    }
 }

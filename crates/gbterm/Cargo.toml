@@ -21,3 +21,10 @@ fontdue = "0.9.4"
 rtrb = "0.3"
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+toml_edit = "0.25"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.19.1", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert", "NSButton", "NSControl", "NSPanel", "NSView", "NSResponder", "NSWindow", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSThread"] }
