@@ -92,6 +92,10 @@ impl ApplicationHandler<Event> for App {
             Event::AutosaveFailed(error) => display.save_failed(error, false),
             #[cfg(target_os = "macos")]
             Event::Action(action) => display.action(event_loop, action),
+            #[cfg(target_os = "macos")]
+            Event::SettingsTarget(id, target) => display.settings_event(|settings, prefs| {
+                Ok(settings.window.id() == id && settings.activate(target, prefs))
+            }),
         };
         if let Err(error) = result {
             self.error = Some(error);
@@ -123,7 +127,7 @@ impl ApplicationHandler<Event> for App {
             .as_ref()
             .is_some_and(|s| s.window.id() == id)
         {
-            if let Err(error) = display.settings_event(event) {
+            if let Err(error) = display.settings_event(|window, prefs| window.event(event, prefs)) {
                 eprintln!("gbterm-gui: settings window: {error}");
                 if let Err(error) = display.close_settings() {
                     self.error = Some(error);
@@ -223,6 +227,8 @@ struct Display {
     preferences: Preferences,
     #[cfg(target_os = "macos")]
     bar: crate::macos::MenuBar,
+    #[cfg(target_os = "macos")]
+    settings_events: EventLoopProxy<Event>,
     modifiers: ModifiersState,
     held: HeldButtons,
     settings: Option<SettingsWindow>,
@@ -270,7 +276,7 @@ impl Display {
         #[cfg(target_os = "macos")]
         let bar = crate::macos::MenuBar::install(events.clone(), preferences.settings)
             .map_err(window_error)?;
-        let worker = Worker::start(file, preferences.muted, events)?;
+        let worker = Worker::start(file, preferences.muted, events.clone())?;
         let display = Self {
             window,
             surface,
@@ -281,6 +287,8 @@ impl Display {
             preferences,
             #[cfg(target_os = "macos")]
             bar,
+            #[cfg(target_os = "macos")]
+            settings_events: events,
             modifiers: ModifiersState::empty(),
             held: HeldButtons::default(),
             settings: None,
@@ -471,7 +479,15 @@ impl Display {
         }
         match action {
             Action::Settings => {
-                let window = match SettingsWindow::open(events) {
+                #[cfg(target_os = "macos")]
+                let opened = SettingsWindow::open(
+                    events,
+                    self.settings_events.clone(),
+                    self.preferences.settings,
+                );
+                #[cfg(target_os = "linux")]
+                let opened = SettingsWindow::open(events);
+                let window = match opened {
                     Ok(window) => window,
                     Err(error) => {
                         eprintln!("gbterm-gui: could not open Settings: {error}");
@@ -500,14 +516,17 @@ impl Display {
         }
     }
 
-    fn settings_event(&mut self, event: WindowEvent) -> io::Result<()> {
+    fn settings_event(
+        &mut self,
+        handle: impl FnOnce(&mut SettingsWindow, &mut Preferences) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let Some(settings) = &mut self.settings else {
             return Ok(());
         };
         #[cfg(target_os = "macos")]
         let before = self.preferences.settings.shortcuts;
         let capturing = settings.capturing();
-        let close = settings.event(event, &mut self.preferences)?;
+        let close = handle(settings, &mut self.preferences)?;
         #[cfg(target_os = "macos")]
         if before != self.preferences.settings.shortcuts {
             self.bar

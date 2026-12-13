@@ -12,6 +12,8 @@ pub(crate) enum Event {
     AudioWarning(Option<String>),
     #[cfg(target_os = "macos")]
     Action(crate::bindings::Action),
+    #[cfg(target_os = "macos")]
+    SettingsTarget(winit::window::WindowId, crate::settings::Target),
     Saved,
     SaveFailed(String),
     AutosaveFailed(String),

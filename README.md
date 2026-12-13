@@ -32,7 +32,7 @@ Open **Settings** from the macOS application menu or the Linux pause menu. Openi
 - **Game Boy Controls** maps the eight buttons to individual physical keys. Defaults appear in the [controls table](#controls).
 - **Application Shortcuts** accepts a letter, digit or comma with Command, Control or Option on macOS, or Ctrl or Alt on Linux. You can include Shift. Standard window commands such as ⌘W stay reserved.
 
-Click a row and press the new key combination. You can also use **Tab** and **Enter** to select a row. **Esc** cancels recording or closes Settings. Valid changes take effect immediately. Duplicate or reserved bindings leave the previous mapping in place. **Restore Defaults** resets only the selected section.
+Click a binding and press the new key combination. You can also use **Tab** and **Enter** to select a binding. In the native macOS Settings window, use **←** and **→** to switch sections. **Esc** cancels recording or closes Settings. Valid changes take effect immediately. Duplicate or reserved bindings leave the previous mapping in place. **Restore Defaults** resets only the selected section.
 
 Switching away releases held buttons and pauses the game by default. Turn off **Pause when the game loses focus** to keep playing in the background. Returning resumes an automatic pause. A manual pause lasts until you resume.
 
