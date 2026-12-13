@@ -41,11 +41,7 @@ pub fn load(game: &mut GameBoy, rom: &Path, path: &Path) -> io::Result<()> {
     })
 }
 
-pub fn write(game: &GameBoy, rom: &Path, path: &Path) -> io::Result<()> {
-    let Some(data) = game.battery_ram() else {
-        return Ok(());
-    };
-
+pub fn write(data: &[u8], rom: &Path, path: &Path) -> io::Result<()> {
     replace(rom, path, data).map_err(|error| {
         io::Error::new(
             error.kind(),

@@ -81,7 +81,10 @@ impl ApplicationHandler<Event> for App {
                 return display.update_title();
             }
             Event::Saved => return event_loop.exit(),
-            Event::SaveFailed(error) => display.save_failed(error),
+            Event::SaveFailed(error) => display.save_failed(error, true),
+            // A pending quit has its own final flush and error handling.
+            Event::AutosaveFailed(_) if display.saving => return,
+            Event::AutosaveFailed(error) => display.save_failed(error, false),
             #[cfg(target_os = "macos")]
             Event::TogglePause => display.toggle_pause(),
             #[cfg(target_os = "macos")]
@@ -379,15 +382,21 @@ impl Display {
         Ok(())
     }
 
-    fn save_failed(&mut self, error: String) -> io::Result<()> {
+    fn save_failed(&mut self, error: String, quitting: bool) -> io::Result<()> {
+        if !quitting {
+            self.send(Input::Pause)?;
+        }
         eprintln!("gbterm-gui: {error}");
         self.saving = false;
         #[cfg(target_os = "macos")]
         {
             if crate::macos::retry_save(&error) {
-                return self.quit();
+                if quitting {
+                    return self.quit();
+                }
+                self.send(Input::RetrySave)?;
             }
-            // The worker remains paused on failure. Restore the pre-quit pause intent.
+            // Restore the pause intent from before the alert.
             self.set_state(self.state.on_focus(
                 self.window.has_focus(),
                 self.preferences.pause_on_focus_loss,
@@ -396,8 +405,14 @@ impl Display {
         #[cfg(target_os = "linux")]
         {
             self.state = PlayState::Paused;
+            let retry = if quitting {
+                Choice::Quit
+            } else {
+                Choice::RetrySave
+            };
             self.menu = Some(Menu::SaveFailed {
-                selected: Choice::Quit,
+                selected: retry,
+                retry,
                 error,
             });
             self.refresh();
@@ -462,6 +477,10 @@ impl Display {
     fn choose(&mut self, choice: Choice) -> io::Result<()> {
         match choice {
             Choice::Resume => self.set_state(PlayState::Playing),
+            Choice::RetrySave => {
+                self.send(Input::RetrySave)?;
+                self.set_state(PlayState::Playing)
+            }
             Choice::Quit => self.quit(),
         }
     }

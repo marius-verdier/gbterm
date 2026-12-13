@@ -69,7 +69,11 @@ Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu,
 
 ## Save and resume
 
-Use the game's own save menu, then quit the desktop app, close the window, or quit terminal play with **Esc** or **Ctrl+C**. When the cartridge has battery-backed RAM, both frontends write it to a `.sav` file beside the ROM on exit. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
+Use the game's own save menu to record progress in battery-backed cartridge RAM. Both frontends use one `.sav` file beside the ROM. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
+
+The desktop app writes changed RAM in the background after two seconds without changes, or every 30 seconds during continuous changes. The timer keeps running while paused. Quitting flushes any remaining changes. If a write fails, you can fix the save location and retry or keep playing with your progress in memory. Untouched games create no save file.
+
+Terminal play writes battery RAM on exit with **Esc** or **Ctrl+C**.
 
 ## Export frames
 

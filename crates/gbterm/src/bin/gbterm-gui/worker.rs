@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gb_core::{gameboy::GameBoy, joypad::Button};
 use gbterm::{Framebuffer, GameFile, playback::Playback};
@@ -18,6 +18,7 @@ pub(crate) enum Event {
     Quit,
     Saved,
     SaveFailed(String),
+    AutosaveFailed(String),
 }
 
 pub(crate) enum Input {
@@ -28,6 +29,7 @@ pub(crate) enum Input {
     #[cfg(target_os = "macos")]
     Mute(bool),
     SaveAndQuit,
+    RetrySave,
     Shutdown,
 }
 
@@ -78,10 +80,19 @@ fn run(
     let mut wait = Duration::ZERO;
 
     loop {
-        let command = if paused {
-            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        } else {
-            commands.recv_timeout(wait)
+        let wakeup = match file.poll_autosave(Instant::now()) {
+            Ok(wakeup) => wakeup,
+            Err(error) => {
+                if !notify(Event::AutosaveFailed(error.to_string())) {
+                    return Err(error);
+                }
+                None
+            }
+        };
+        let command = match (paused, wakeup) {
+            (true, None) => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            (true, Some(delay)) => commands.recv_timeout(delay),
+            (false, _) => commands.recv_timeout(wakeup.map_or(wait, |delay| delay.min(wait))),
         };
         match command {
             Ok(Input::Button(button, pressed)) if !paused => {
@@ -108,11 +119,18 @@ fn run(
                 playback = Playback::new(&mut file.game, muted);
                 report_audio_warning(&playback, &mut notify);
             }
+            Ok(Input::RetrySave) => {
+                if let Err(error) = file.retry_autosave()
+                    && !notify(Event::AutosaveFailed(error.to_string()))
+                {
+                    return Err(error);
+                }
+            }
             Ok(Input::SaveAndQuit) => {
                 release_buttons(&mut file.game);
                 playback.pause();
                 paused = true;
-                match file.save() {
+                match file.flush_changes() {
                     Ok(()) => {
                         notify(Event::Saved);
                         return Ok(());
@@ -149,7 +167,7 @@ fn run(
             }
         }
     }
-    file.save()
+    file.flush_changes()
 }
 
 fn release_buttons(game: &mut GameBoy) {
@@ -181,17 +199,56 @@ mod tests {
     use super::*;
     use std::fs;
 
-    #[test]
-    fn muted_pause_stops_frames_and_save_failure_allows_retry_with_live_ram() {
+    fn session() -> (tempfile::TempDir, GameFile) {
         let dir = tempfile::tempdir().unwrap();
         let rom = dir.path().join("test.gb");
-        let save = rom.with_extension("sav");
         let mut rom_bytes = vec![0; 0x8000];
         rom_bytes[0x100..0x102].copy_from_slice(&[0x18, 0xfe]); // JR -2
         rom_bytes[0x147] = 0x03; // MBC1 + RAM + battery
         rom_bytes[0x149] = 0x02; // 8 KiB RAM
         fs::write(&rom, rom_bytes).unwrap();
-        let mut file = GameFile::open(&rom).unwrap();
+        (dir, GameFile::open(&rom).unwrap())
+    }
+
+    #[test]
+    fn paused_autosave_can_fail_and_retry_without_quitting() {
+        let (dir, mut file) = session();
+        let save = dir.path().join("test.sav");
+        fs::create_dir(&save).unwrap();
+        file.game.load_battery_ram(&[0x11; 8192]).unwrap();
+
+        let (input, commands) = mpsc::channel();
+        let (updates, _frames) = mpsc::sync_channel(1);
+        let (notify, events) = mpsc::channel();
+        input.send(Input::Pause).unwrap();
+        let worker = thread::spawn(move || {
+            run(file, true, commands, updates, |event| {
+                notify.send(event).is_ok()
+            })
+        });
+        let deadline = Duration::from_secs(5);
+        let Ok(Event::AutosaveFailed(message)) = events.recv_timeout(deadline) else {
+            panic!("expected an autosave failure while paused");
+        };
+        assert!(message.contains("test.sav"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        fs::remove_dir(&save).unwrap();
+        input.send(Input::RetrySave).unwrap();
+        let start = Instant::now();
+        while !save.exists() && start.elapsed() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(save).unwrap(), vec![0x11; 8192]);
+        input.send(Input::Resume).unwrap();
+        assert!(matches!(events.recv_timeout(deadline), Ok(Event::Frame)));
+        input.send(Input::Shutdown).unwrap();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn muted_pause_stops_frames_and_save_failure_allows_retry_with_live_ram() {
+        let (dir, mut file) = session();
+        let save = dir.path().join("test.sav");
         let ram = vec![0x42; 8192];
         file.game.load_battery_ram(&ram).unwrap();
 

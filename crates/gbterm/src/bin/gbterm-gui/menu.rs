@@ -11,17 +11,28 @@ const BUTTON_BORDER: u32 = 0x8e8186;
 pub(crate) enum Choice {
     Resume,
     Quit,
+    RetrySave,
 }
-
-const CHOICES: [Choice; 2] = [Choice::Quit, Choice::Resume];
 
 pub(crate) enum Menu {
     Paused(Choice),
     Saving,
-    SaveFailed { selected: Choice, error: String },
+    SaveFailed {
+        selected: Choice,
+        error: String,
+        retry: Choice,
+    },
 }
 
 impl Menu {
+    fn choices(&self) -> [Choice; 2] {
+        let action = match self {
+            Self::SaveFailed { retry, .. } => *retry,
+            _ => Choice::Quit,
+        };
+        [action, Choice::Resume]
+    }
+
     pub fn selected(&self) -> Option<Choice> {
         match self {
             Self::Paused(selected) | Self::SaveFailed { selected, .. } => Some(*selected),
@@ -30,11 +41,9 @@ impl Menu {
     }
 
     pub fn cycle(&mut self) {
+        let [action, resume] = self.choices();
         if let Self::Paused(selected) | Self::SaveFailed { selected, .. } = self {
-            *selected = match selected {
-                Choice::Resume => Choice::Quit,
-                Choice::Quit => Choice::Resume,
-            };
+            *selected = if *selected == resume { action } else { resume };
         }
     }
 
@@ -48,7 +57,7 @@ impl Menu {
         Layout::new(self, size, display_scale)?
             .buttons()
             .into_iter()
-            .zip(CHOICES)
+            .zip(self.choices())
             .find_map(|(button, choice)| button.contains(position).then_some(choice))
     }
 
@@ -101,7 +110,7 @@ impl Menu {
         if let Some(selected) = self.selected() {
             let button_radius = layout.px(7.0);
             let line = layout.px(1.0).max(1);
-            for (button, choice) in layout.buttons().into_iter().zip(CHOICES) {
+            for (button, choice) in layout.buttons().into_iter().zip(self.choices()) {
                 if choice == selected {
                     let focus_gap = layout.px(2.0).max(1);
                     let focus_area = button.outset(focus_gap + line);
@@ -115,13 +124,13 @@ impl Menu {
                         canvas.rounded_rect(button, button_radius, PLUM, 255);
                         ("Resume", 0xfffaf6)
                     }
-                    Choice::Quit => {
+                    Choice::Quit | Choice::RetrySave => {
                         canvas.rounded_rect(button, button_radius, BUTTON_BORDER, 255);
                         canvas.rounded_rect(button.inset(line), button_radius - line, PANEL, 255);
-                        let label = if matches!(self, Self::SaveFailed { .. }) {
-                            "Retry quit"
-                        } else {
-                            "Quit"
+                        let label = match (self, choice) {
+                            (_, Choice::RetrySave) => "Retry save",
+                            (Self::SaveFailed { .. }, _) => "Retry quit",
+                            _ => "Quit",
                         };
                         (label, INK)
                     }
@@ -204,10 +213,31 @@ mod tests {
     }
 
     #[test]
+    fn retrying_an_autosave_never_selects_quit() {
+        let mut menu = Menu::SaveFailed {
+            selected: Choice::RetrySave,
+            retry: Choice::RetrySave,
+            error: "write failed".into(),
+        };
+        menu.cycle();
+        assert_eq!(menu.selected(), Some(Choice::Resume));
+        menu.cycle();
+        assert_eq!(menu.selected(), Some(Choice::RetrySave));
+        let size = PhysicalSize::new(480, 432);
+        let button = Layout::new(&menu, size, 1.0).unwrap().buttons()[0];
+        let point = PhysicalPosition::new(
+            (button.x + button.width / 2) as f64,
+            (button.y + button.height / 2) as f64,
+        );
+        assert_eq!(menu.choice_at(size, 1.0, point), Some(Choice::RetrySave));
+    }
+
+    #[test]
     fn compact_menu_keeps_visible_buttons_and_click_targets_at_native_resolution() {
         let menu = Menu::SaveFailed {
             selected: Choice::Quit,
             error: "test save failed".into(),
+            retry: Choice::Quit,
         };
         let size = PhysicalSize::new(160, 144);
         let mut screen = vec![0xffffff; size.width as usize * size.height as usize];
@@ -216,7 +246,7 @@ mod tests {
         assert!(screen.contains(&PEACH));
         let layout = Layout::new(&menu, size, 2.0).unwrap();
         assert!(layout.panel.width < size.width as usize);
-        for (button, choice) in layout.buttons().into_iter().zip(CHOICES) {
+        for (button, choice) in layout.buttons().into_iter().zip(menu.choices()) {
             let x = button.x + button.width / 2;
             let y = button.y + button.height / 2;
             let point = PhysicalPosition::new(x as f64, y as f64);
