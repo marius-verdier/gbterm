@@ -12,6 +12,8 @@ mod autosave;
 mod battery_save;
 #[cfg(unix)]
 pub mod playback;
+#[cfg(unix)]
+pub mod slots;
 
 pub const SCREEN_WIDTH: usize = 160;
 pub const SCREEN_HEIGHT: usize = 144;
@@ -52,8 +54,16 @@ pub struct GameFile {
 #[cfg(unix)]
 impl GameFile {
     pub fn open(rom: &Path) -> io::Result<Self> {
-        let (mut game, title) = load_game(rom)?;
-        let save = battery_save::path_for(rom);
+        let (game, title) = load_game(rom)?;
+        Self::with_save(rom, game, title, battery_save::path_for(rom))
+    }
+
+    fn with_save(
+        rom: &Path,
+        mut game: GameBoy,
+        title: String,
+        save: std::path::PathBuf,
+    ) -> io::Result<Self> {
         battery_save::load(&mut game, rom, &save)?;
         Ok(Self {
             autosave: autosave::Autosave::new(&game),

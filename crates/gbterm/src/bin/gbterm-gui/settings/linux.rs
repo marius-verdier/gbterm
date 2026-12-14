@@ -162,7 +162,7 @@ impl Editor {
         ];
         let (count, step) = match self.section {
             Section::Controls => (BUTTONS.len(), 38),
-            Section::Shortcuts => (ACTIONS.len(), 60),
+            Section::Shortcuts => (ACTIONS.len(), 300 / ACTIONS.len()),
         };
         for i in 0..count {
             targets.push((

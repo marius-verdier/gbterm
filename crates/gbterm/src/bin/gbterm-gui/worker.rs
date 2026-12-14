@@ -14,6 +14,10 @@ pub(crate) enum Event {
     Action(crate::bindings::Action),
     #[cfg(target_os = "macos")]
     SettingsTarget(winit::window::WindowId, crate::settings::Target),
+    #[cfg(target_os = "macos")]
+    Library(winit::window::WindowId, crate::library::Command),
+    #[cfg(target_os = "macos")]
+    ReturnToLibrary,
     Saved,
     SaveFailed(String),
     AutosaveFailed(String),
@@ -25,7 +29,7 @@ pub(crate) enum Input {
     Pause,
     Resume,
     Mute(bool),
-    SaveAndQuit,
+    Flush,
     RetrySave,
     Shutdown,
 }
@@ -122,14 +126,16 @@ fn run(
                     return Err(error);
                 }
             }
-            Ok(Input::SaveAndQuit) => {
+            Ok(Input::Flush) => {
                 release_buttons(&mut file.game);
                 playback.pause();
                 paused = true;
                 match file.flush_changes() {
                     Ok(()) => {
-                        notify(Event::Saved);
-                        return Ok(());
+                        // Stay paused until the UI confirms the next ROM loaded.
+                        if !notify(Event::Saved) {
+                            return Ok(());
+                        }
                     }
                     Err(error) => {
                         if !notify(Event::SaveFailed(error.to_string())) {
@@ -207,6 +213,36 @@ mod tests {
     }
 
     #[test]
+    fn library_flush_allows_reload_or_resuming_after_a_bad_selection() {
+        let (dir, mut file) = session();
+        let rom = dir.path().join("test.gb");
+        let bad = dir.path().join("broken.gb");
+        fs::write(&bad, b"invalid").unwrap();
+        file.game.load_battery_ram(&[0x52; 8192]).unwrap();
+        let (input, commands) = mpsc::channel();
+        let (updates, _frames) = mpsc::sync_channel(1);
+        let (notify, events) = mpsc::channel();
+        input.send(Input::Pause).unwrap();
+        input.send(Input::Flush).unwrap();
+        let worker = thread::spawn(move || {
+            run(file, true, commands, updates, |event| {
+                notify.send(event).is_ok()
+            })
+        });
+        let timeout = Duration::from_secs(2);
+        assert!(matches!(events.recv_timeout(timeout), Ok(Event::Saved)));
+        let library = crate::library::Catalog::scan(dir.path());
+        assert_eq!(library.files, vec![bad, rom]);
+        assert!(GameFile::open(&library.files[0]).is_err());
+        let reopened = GameFile::open(&library.files[1]).unwrap();
+        assert_eq!(reopened.game.battery_ram().unwrap(), &[0x52; 8192]);
+        input.send(Input::Resume).unwrap();
+        assert!(matches!(events.recv_timeout(timeout), Ok(Event::Frame)));
+        input.send(Input::Shutdown).unwrap();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn paused_autosave_can_fail_and_retry_without_quitting() {
         let (dir, mut file) = session();
         let save = dir.path().join("test.sav");
@@ -269,7 +305,7 @@ mod tests {
         // Leave the last frame queued so Frame cannot race ahead of the save acknowledgment.
 
         fs::create_dir(&save).unwrap();
-        input.send(Input::SaveAndQuit).unwrap();
+        input.send(Input::Flush).unwrap();
         let Ok(Event::SaveFailed(message)) = events.recv_timeout(deadline) else {
             panic!("expected a recoverable save failure");
         };
@@ -281,8 +317,9 @@ mod tests {
         );
 
         fs::remove_dir(&save).unwrap();
-        input.send(Input::SaveAndQuit).unwrap();
+        input.send(Input::Flush).unwrap();
         assert!(matches!(events.recv_timeout(deadline), Ok(Event::Saved)));
+        input.send(Input::Shutdown).unwrap();
         worker.join().unwrap().unwrap();
         assert_eq!(fs::read(save).unwrap(), ram);
     }

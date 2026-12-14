@@ -132,7 +132,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         fs::write(
             &path,
-            "[audio]\nmuted = false\n[other]\nzoom = 3\n[shortcuts]\nlibrary = 'Super+O'\n",
+            "[audio]\nmuted = false\n[other]\nzoom = 3\n[shortcuts]\nfuture = 'Super+I'\n",
         )
         .unwrap();
         let mut prefs = Preferences::read(Some(path.clone()), true);
@@ -167,7 +167,7 @@ mod tests {
         assert!(!reloaded.muted);
         assert!(prefs.muted);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("zoom = 3") && text.contains("library = 'Super+O'"));
+        assert!(text.contains("zoom = 3") && text.contains("future = 'Super+I'"));
 
         editor.selected = Target::Defaults;
         editor.activate(&mut prefs);

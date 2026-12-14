@@ -4,9 +4,17 @@ gbterm runs monochrome Game Boy (DMG) ROMs. Build with a Rust toolchain that sup
 
 ## Desktop play
 
+Start the ROM Library with no arguments, choose a different folder with `--rom-dir`, or pass a ROM path to play it directly.
+
 ```sh
+cargo run --release -p gbterm --bin gbterm-gui
+cargo run --release -p gbterm --bin gbterm-gui -- --rom-dir "$HOME/Games/Game Boy"
 cargo run --release -p gbterm --bin gbterm-gui -- rom/pokemon_red.gb
 ```
+
+The library lists local `.gb` files directly inside `./rom` by default. Select a file and press **Enter** or click **Play**. **Refresh** rescans the folder. On macOS, **Choose Folder** changes the library for this session.
+
+Opening a ROM picker pauses play. **Cancel** restores your previous pause state. To end a session and browse again, use **File → Return to Library** on macOS or **Return to Library** in the Linux pause menu. Returning and switching games both flush pending battery saves. If a write fails, you can retry or go back to the current game.
 
 The desktop window opens at 3× where it fits. Resize it to choose a whole-number scale of the original 160 × 144 image. The image stays centered and sharp, and the window keeps enough space for the native resolution. Pass `--mute` before the ROM path for silent play.
 
@@ -14,6 +22,8 @@ On **macOS**, use the menu bar or these shortcuts.
 
 | Action | Shortcut |
 |---|---|
+| Open ROM | ⌘O |
+| ROM Library | ⇧⌘O |
 | Settings | ⌘, |
 | Pause or resume | ⌘P |
 | Mute or unmute | ⇧⌘M |
@@ -23,7 +33,7 @@ On **macOS**, use the menu bar or these shortcuts.
 
 The **Emulation** menu shows the available actions. A paused game stays visible with **Paused** in the window title. If saving fails on exit, correct the problem and choose **Retry**, or choose **Cancel** to keep the session open.
 
-On **Linux**, press **Esc** to open the pause menu. Choose **Settings**, **Resume** or **Quit** with the mouse, or use the arrow keys or **Tab** and **Enter**. **Esc** also resumes play. The default shortcuts are **Ctrl+,** for Settings, **Ctrl+P** for pause, **Ctrl+Shift+M** for mute, **Ctrl+F** for full screen and **Ctrl+Q** for quit. If saving fails, check the path in the window title or terminal, then choose **Retry quit** or **Resume**.
+On **Linux**, press **Esc** to open the pause menu. Choose **Settings**, **Return to Library**, **Resume** or **Quit** with the mouse, or use the arrow keys or **Tab** and **Enter**. **Esc** also resumes play. The default shortcuts are **Ctrl+Shift+O** for the ROM Library, **Ctrl+,** for Settings, **Ctrl+P** for pause, **Ctrl+Shift+M** for mute, **Ctrl+F** for full screen and **Ctrl+Q** for quit. If saving fails, check the path in the window title or terminal, then choose **Retry** or **Resume**.
 
 ### Desktop preferences
 
@@ -79,7 +89,14 @@ These defaults apply to desktop and terminal play. Remapping affects only the de
 
 ## Save and resume
 
-Use the game's own save menu to record progress in battery-backed cartridge RAM. Both frontends use one `.sav` file beside the ROM. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
+Use the game's own save menu to record progress in battery-backed cartridge RAM. To continue, launch the same game and save slot, then use the game's **Continue** option.
+
+In the ROM Library, select a game and choose a **Save** or click **New…** to name a fresh playthrough. Choose **Play** to launch it. On Linux, **Tab** switches between the game and save lists, **N** starts a new save name, and **Enter** confirms. Games without battery RAM launch with no slot.
+
+- **Default** uses the original `.sav` beside the ROM, such as `rom/pokemon_red.sav`. Terminal play, direct launches and **File → Open ROM** always use Default.
+- **Named saves** start with empty RAM and leave Default untouched. Renamed, moved and identical copies of a ROM share named saves. A different ROM revision has its own list.
+
+Named slots live under `~/Library/Application Support/gbterm/saves` on macOS or `~/.local/share/gbterm/saves` on Linux. An absolute `XDG_DATA_HOME` overrides the base directory on either platform. Each slot starts as an empty `<ROM SHA-256>/<name>.slot/` directory and keeps a single `battery.sav` once RAM changes.
 
 The desktop app writes changed RAM in the background after two seconds without changes, or every 30 seconds during continuous changes. The timer keeps running while paused. Quitting flushes any remaining changes. If a write fails, you can fix the save location and retry or keep playing with your progress in memory. Untouched games create no save file.
 

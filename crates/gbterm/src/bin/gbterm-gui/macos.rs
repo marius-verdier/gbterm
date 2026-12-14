@@ -11,13 +11,15 @@ use crate::bindings::{ACTIONS, Action, Settings, Shortcut};
 
 pub(crate) enum MenuMode {
     Game,
+    Library,
     Settings,
     Disabled,
 }
 
 pub(crate) struct MenuBar {
     _root: Menu,
-    items: [MenuItem; 5],
+    items: [MenuItem; crate::bindings::ACTION_COUNT],
+    return_to_library: MenuItem,
 }
 
 fn accelerator(shortcut: Shortcut) -> Accelerator {
@@ -33,6 +35,8 @@ impl MenuBar {
                 Action::Mute => "Mute",
                 Action::Fullscreen => "Enter Full Screen",
                 Action::Quit => "Quit gbterm",
+                Action::Library => "ROM Library…",
+                Action::Open => "Open ROM…",
             };
             MenuItem::with_id(
                 action.id(),
@@ -41,7 +45,8 @@ impl MenuBar {
                 Some(accelerator(settings.shortcuts[action as usize])),
             )
         });
-        let [settings, pause, mute, fullscreen, quit] = &items;
+        let [settings, pause, mute, fullscreen, quit, library, open] = &items;
+        let return_to_library = MenuItem::with_id("return", "Return to Library", true, None);
         let app = Submenu::with_items(
             "gbterm",
             true,
@@ -57,7 +62,17 @@ impl MenuBar {
                 quit,
             ],
         )?;
-        let file = Submenu::with_items("File", true, &[&Native::close_window(None)])?;
+        let file = Submenu::with_items(
+            "File",
+            true,
+            &[
+                open,
+                library,
+                &Native::separator(),
+                &return_to_library,
+                &Native::close_window(None),
+            ],
+        )?;
         let emulation = Submenu::with_items("Emulation", true, &[pause, mute])?;
         let window = Submenu::with_items(
             "Window",
@@ -66,13 +81,21 @@ impl MenuBar {
         )?;
         let root = Menu::with_items(&[&app, &file, &emulation, &window])?;
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some(action) = ACTIONS.into_iter().find(|action| action.id() == event.id.0) {
+            if event.id.0 == "return" {
+                let _ = events.send_event(Event::ReturnToLibrary);
+            } else if let Some(action) =
+                ACTIONS.into_iter().find(|action| action.id() == event.id.0)
+            {
                 let _ = events.send_event(Event::Action(action));
             }
         }));
         root.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
-        Ok(Self { _root: root, items })
+        Ok(Self {
+            _root: root,
+            items,
+            return_to_library,
+        })
     }
 
     pub fn shortcuts(&self, settings: Settings) -> muda::Result<()> {
@@ -90,9 +113,14 @@ impl MenuBar {
         } else {
             "Enter Full Screen"
         });
+        self.return_to_library
+            .set_enabled(matches!(mode, MenuMode::Game));
         for (action, item) in ACTIONS.into_iter().zip(&self.items) {
             item.set_enabled(match mode {
                 MenuMode::Game => true,
+                MenuMode::Library => {
+                    matches!(action, Action::Open | Action::Library | Action::Quit)
+                }
                 MenuMode::Settings => matches!(action, Action::Settings | Action::Quit),
                 MenuMode::Disabled => false,
             });
