@@ -1,5 +1,7 @@
+use crate::library::{Command, LibraryWindow};
 use std::io;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[cfg(target_os = "linux")]
@@ -31,13 +33,13 @@ use crate::worker::{Event, Input, Worker};
 
 const NATIVE: PhysicalSize<u32> = PhysicalSize::new(SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32);
 
-pub(crate) fn run(file: GameFile, mute: bool) -> io::Result<()> {
+pub(crate) fn run(file: Option<GameFile>, directory: PathBuf, mute: bool) -> io::Result<()> {
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
     builder.with_default_menu(false);
     let events = builder.build().map_err(window_error)?;
     let mut app = App {
-        pending: Some(file),
+        pending: Some((file, directory)),
         display: None,
         events: events.create_proxy(),
         mute,
@@ -47,7 +49,8 @@ pub(crate) fn run(file: GameFile, mute: bool) -> io::Result<()> {
     let saved = app
         .display
         .take()
-        .map(|display| display.worker.finish())
+        .and_then(|display| display.worker)
+        .map(Worker::finish)
         .transpose();
     result?;
     saved?;
@@ -55,7 +58,7 @@ pub(crate) fn run(file: GameFile, mute: bool) -> io::Result<()> {
 }
 
 struct App {
-    pending: Option<GameFile>,
+    pending: Option<(Option<GameFile>, PathBuf)>,
     display: Option<Display>,
     events: EventLoopProxy<Event>,
     mute: bool,
@@ -64,8 +67,8 @@ struct App {
 
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(file) = self.pending.take() {
-            match Display::open(event_loop, file, self.mute, self.events.clone()) {
+        if let Some((file, directory)) = self.pending.take() {
+            match Display::open(event_loop, file, directory, self.mute, self.events.clone()) {
                 Ok(display) => self.display = Some(display),
                 Err(error) => {
                     self.error = Some(error);
@@ -85,7 +88,21 @@ impl ApplicationHandler<Event> for App {
                 display.audio_warning = warning;
                 return display.update_title();
             }
-            Event::Saved => return event_loop.exit(),
+            Event::Saved => display.saved(event_loop),
+            #[cfg(target_os = "macos")]
+            Event::ReturnToLibrary => display.finish_session(Destination::Library),
+            #[cfg(target_os = "macos")]
+            Event::Library(id, command) => {
+                if display
+                    .library
+                    .as_ref()
+                    .is_some_and(|l| l.window.id() == id)
+                {
+                    display.library_command(event_loop, command)
+                } else {
+                    Ok(())
+                }
+            }
             Event::SaveFailed(error) => display.save_failed(error, true),
             // A pending quit has its own final flush and error handling.
             Event::AutosaveFailed(_) if display.saving => return,
@@ -136,11 +153,22 @@ impl ApplicationHandler<Event> for App {
             }
             return;
         }
+        if let Some(library) = display.library.as_mut().filter(|l| l.window.id() == id) {
+            let result = library.event(event).and_then(|command| match command {
+                Some(command) => display.library_command(event_loop, command),
+                None => Ok(()),
+            });
+            if let Err(error) = result {
+                self.error = Some(error);
+                event_loop.exit();
+            }
+            return;
+        }
         if id != display.window.id() {
             return;
         }
         let result = match event {
-            WindowEvent::CloseRequested => display.quit(),
+            WindowEvent::CloseRequested => display.quit(event_loop),
             WindowEvent::Destroyed => {
                 event_loop.exit();
                 return;
@@ -217,6 +245,14 @@ impl PlayState {
     }
 }
 
+#[derive(Default)]
+enum Destination {
+    #[default]
+    Quit,
+    Library,
+    Play(PathBuf),
+}
+
 struct Display {
     window: Rc<Window>,
     surface: Surface<Rc<Window>, Rc<Window>>,
@@ -227,8 +263,10 @@ struct Display {
     preferences: Preferences,
     #[cfg(target_os = "macos")]
     bar: crate::macos::MenuBar,
-    #[cfg(target_os = "macos")]
-    settings_events: EventLoopProxy<Event>,
+    events: EventLoopProxy<Event>,
+    directory: PathBuf,
+    library: Option<LibraryWindow>,
+    destination: Destination,
     modifiers: ModifiersState,
     held: HeldButtons,
     settings: Option<SettingsWindow>,
@@ -237,18 +275,19 @@ struct Display {
     menu: Option<Menu>,
     #[cfg(target_os = "linux")]
     cursor: Option<PhysicalPosition<f64>>,
-    worker: Worker,
+    worker: Option<Worker>,
     frame: Box<Framebuffer>,
 }
 
 impl Display {
     fn open(
         event_loop: &ActiveEventLoop,
-        file: GameFile,
+        file: Option<GameFile>,
+        directory: PathBuf,
         mute: bool,
         events: EventLoopProxy<Event>,
     ) -> io::Result<Self> {
-        let title = format!("{} — gbterm", file.title.trim());
+        let title = String::from("gbterm");
         let scale = event_loop.primary_monitor().map_or(3, |monitor| {
             let size = monitor.size();
             // Allow room for desktop chrome around the drawable area.
@@ -261,6 +300,7 @@ impl Display {
                 .create_window(
                     Window::default_attributes()
                         .with_title(&title)
+                        .with_visible(false)
                         .with_inner_size(PhysicalSize::new(
                             NATIVE.width * scale,
                             NATIVE.height * scale,
@@ -271,13 +311,12 @@ impl Display {
         );
         let context = Context::new(window.clone()).map_err(window_error)?;
         let surface = Surface::new(&context, window.clone()).map_err(window_error)?;
-        let frame = Box::new(*file.game.framebuffer());
+        let frame = Box::new([0; SCREEN_WIDTH * SCREEN_HEIGHT]);
         let preferences = Preferences::load(mute);
         #[cfg(target_os = "macos")]
         let bar = crate::macos::MenuBar::install(events.clone(), preferences.settings)
             .map_err(window_error)?;
-        let worker = Worker::start(file, preferences.muted, events.clone())?;
-        let display = Self {
+        let mut display = Self {
             window,
             surface,
             title,
@@ -287,8 +326,10 @@ impl Display {
             preferences,
             #[cfg(target_os = "macos")]
             bar,
-            #[cfg(target_os = "macos")]
-            settings_events: events,
+            events,
+            directory,
+            library: None,
+            destination: Destination::Quit,
             modifiers: ModifiersState::empty(),
             held: HeldButtons::default(),
             settings: None,
@@ -297,10 +338,14 @@ impl Display {
             menu: None,
             #[cfg(target_os = "linux")]
             cursor: None,
-            worker,
+            worker: None,
             frame,
         };
-        display.refresh();
+        if let Some(file) = file {
+            display.start(file)?;
+        } else {
+            display.show_library(event_loop)?;
+        }
         Ok(display)
     }
 
@@ -310,6 +355,7 @@ impl Display {
             use crate::macos::MenuMode;
             let mode = match &self.settings {
                 _ if self.saving => MenuMode::Disabled,
+                _ if self.library.is_some() => MenuMode::Library,
                 Some(window) if window.capturing() => MenuMode::Disabled,
                 Some(_) => MenuMode::Settings,
                 None => MenuMode::Game,
@@ -333,7 +379,10 @@ impl Display {
         }
         let status = if self.saving {
             Some("Saving…")
-        } else if self.settings.is_some() || self.state != PlayState::Playing {
+        } else if self.library.is_some()
+            || self.settings.is_some()
+            || self.state != PlayState::Playing
+        {
             Some("Paused")
         } else {
             self.audio_warning.as_deref()
@@ -345,6 +394,15 @@ impl Display {
     }
 
     fn focus(&mut self, focused: bool) -> io::Result<()> {
+        if let Some(library) = &self.library {
+            if focused {
+                library.window.focus_window();
+            }
+            return Ok(());
+        }
+        if self.worker.is_none() {
+            return Ok(());
+        }
         if !focused {
             self.modifiers = ModifiersState::empty();
             self.held = HeldButtons::default();
@@ -408,22 +466,176 @@ impl Display {
         Ok(())
     }
 
-    fn quit(&mut self) -> io::Result<()> {
-        if !self.saving {
-            self.settings = None;
-            self.send(Input::SaveAndQuit)?;
-            self.saving = true;
-            #[cfg(target_os = "linux")]
-            {
-                self.menu = Some(Menu::Saving);
-            }
-            self.refresh();
+    fn start(&mut self, file: GameFile) -> io::Result<()> {
+        let title = format!("{} — gbterm", file.title.trim());
+        let frame = Box::new(*file.game.framebuffer());
+        let worker = Worker::start(file, self.preferences.muted, self.events.clone())?;
+        if let Some(old) = self.worker.replace(worker) {
+            old.finish()?;
+        }
+        self.library = None;
+        self.title = title;
+        self.frame = frame;
+        self.state = PlayState::Playing;
+        self.audio_warning = None;
+        self.notice = None;
+        self.modifiers = ModifiersState::empty();
+        self.held = HeldButtons::default();
+        #[cfg(target_os = "linux")]
+        {
+            self.menu = None;
+        }
+        self.refresh();
+        self.window.set_visible(true);
+        self.window.focus_window();
+        Ok(())
+    }
+
+    fn pause_for_chooser(&mut self) -> io::Result<()> {
+        if self.worker.is_some() {
+            self.send(Input::Pause)?;
+            self.modifiers = ModifiersState::empty();
+            self.held = HeldButtons::default();
         }
         Ok(())
     }
 
-    fn save_failed(&mut self, error: String, quitting: bool) -> io::Result<()> {
-        if !quitting {
+    fn resume_after_chooser(&mut self) -> io::Result<()> {
+        self.window.focus_window();
+        self.set_state(self.state.on_focus(
+            self.window.has_focus(),
+            self.preferences.settings.pause_on_focus_loss,
+        ))
+    }
+
+    fn show_library(&mut self, events: &ActiveEventLoop) -> io::Result<()> {
+        if let Some(library) = &self.library {
+            library.window.focus_window();
+            return Ok(());
+        }
+        self.pause_for_chooser()?;
+        self.library = Some(LibraryWindow::open(
+            events,
+            self.events.clone(),
+            &self.directory,
+            self.worker.is_some(),
+        )?);
+        self.refresh();
+        Ok(())
+    }
+
+    fn library_command(&mut self, events: &ActiveEventLoop, command: Command) -> io::Result<()> {
+        if self.saving {
+            return Ok(());
+        }
+        let Some(library) = &mut self.library else {
+            return Ok(());
+        };
+        match command {
+            Command::Cancel => {
+                self.library = None;
+                if self.worker.is_some() {
+                    return self.resume_after_chooser();
+                }
+                events.exit();
+            }
+            Command::Play => {
+                if let Some(path) = library.selected() {
+                    return self.play(events, path);
+                }
+            }
+            Command::Refresh => library.refresh(&self.directory),
+            #[cfg(target_os = "macos")]
+            Command::Folder => {
+                if let Some(path) = crate::library::pick_folder(&self.directory) {
+                    self.directory = path;
+                    library.refresh(&self.directory);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn play(&mut self, events: &ActiveEventLoop, path: PathBuf) -> io::Result<()> {
+        if self.worker.is_some() {
+            self.finish_session(Destination::Play(path))
+        } else {
+            self.open_rom(events, path)
+        }
+    }
+
+    fn open_rom(&mut self, events: &ActiveEventLoop, path: PathBuf) -> io::Result<()> {
+        match GameFile::open(&path) {
+            Ok(file) => self.start(file),
+            Err(error) => {
+                eprintln!("gbterm-gui: {error}");
+                #[cfg(target_os = "macos")]
+                crate::library::report_error(&error);
+                if self.library.is_none() {
+                    self.show_library(events)?;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(library) = &mut self.library {
+                    library.report_error(&error);
+                }
+                self.refresh();
+                Ok(())
+            }
+        }
+    }
+
+    fn quit(&mut self, events: &ActiveEventLoop) -> io::Result<()> {
+        if self.worker.is_none() {
+            events.exit();
+            return Ok(());
+        }
+        self.finish_session(Destination::Quit)
+    }
+
+    fn finish_session(&mut self, destination: Destination) -> io::Result<()> {
+        if self.saving || self.worker.is_none() {
+            return Ok(());
+        }
+        self.destination = destination;
+        self.flush()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.settings = None;
+        self.held = HeldButtons::default();
+        self.send(Input::Flush)?;
+        self.saving = true;
+        #[cfg(target_os = "linux")]
+        {
+            self.menu = Some(Menu::Saving);
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    fn saved(&mut self, events: &ActiveEventLoop) -> io::Result<()> {
+        self.saving = false;
+        // Only load after the flush acknowledgement, even for the same ROM.
+        // The old worker stays paused until a replacement has opened successfully.
+        match std::mem::take(&mut self.destination) {
+            Destination::Quit => {
+                events.exit();
+                Ok(())
+            }
+            Destination::Play(path) => self.open_rom(events, path),
+            Destination::Library => {
+                if let Some(worker) = self.worker.take() {
+                    worker.finish()?;
+                }
+                self.window.set_visible(false);
+                self.show_library(events)
+            }
+        }
+    }
+
+    fn save_failed(&mut self, error: String, flushing: bool) -> io::Result<()> {
+        self.library = None;
+        if !flushing {
             self.settings = None;
             self.held = HeldButtons::default();
             self.send(Input::Pause)?;
@@ -433,8 +645,8 @@ impl Display {
         #[cfg(target_os = "macos")]
         {
             if crate::macos::retry_save(&error) {
-                if quitting {
-                    return self.quit();
+                if flushing {
+                    return self.flush();
                 }
                 self.send(Input::RetrySave)?;
             }
@@ -447,7 +659,7 @@ impl Display {
         #[cfg(target_os = "linux")]
         {
             self.state = PlayState::Paused;
-            let retry = if quitting {
+            let retry = if flushing {
                 Choice::Quit
             } else {
                 Choice::RetrySave
@@ -472,19 +684,28 @@ impl Display {
         }
         if let Some(settings) = &self.settings {
             if action == Action::Quit && !settings.capturing() {
-                return self.quit();
+                return self.quit(events);
             }
             settings.window.focus_window();
             return Ok(());
         }
         match action {
+            Action::Library => self.show_library(events),
+            #[cfg(target_os = "macos")]
+            Action::Open => {
+                self.pause_for_chooser()?;
+                if let Some(path) = crate::library::pick_rom(&self.directory) {
+                    self.play(events, path)
+                } else if self.library.is_none() {
+                    self.resume_after_chooser()
+                } else {
+                    Ok(())
+                }
+            }
             Action::Settings => {
                 #[cfg(target_os = "macos")]
-                let opened = SettingsWindow::open(
-                    events,
-                    self.settings_events.clone(),
-                    self.preferences.settings,
-                );
+                let opened =
+                    SettingsWindow::open(events, self.events.clone(), self.preferences.settings);
                 #[cfg(target_os = "linux")]
                 let opened = SettingsWindow::open(events);
                 let window = match opened {
@@ -502,7 +723,7 @@ impl Display {
             }
             Action::Pause => self.toggle_pause(),
             Action::Mute => self.toggle_mute(),
-            Action::Quit => self.quit(),
+            Action::Quit => self.quit(events),
             Action::Fullscreen => {
                 let full = self
                     .window
@@ -553,7 +774,8 @@ impl Display {
     }
 
     fn key(&mut self, _events: &ActiveEventLoop, event: winit::event::KeyEvent) -> io::Result<()> {
-        if self.saving || self.settings.is_some() {
+        if self.saving || self.settings.is_some() || self.library.is_some() || self.worker.is_none()
+        {
             return Ok(());
         }
         let key = event.physical_key;
@@ -616,7 +838,7 @@ impl Display {
 
     #[cfg(target_os = "linux")]
     fn click_menu(&mut self, events: &ActiveEventLoop) -> io::Result<()> {
-        if self.settings.is_some() {
+        if self.library.is_some() || self.settings.is_some() {
             return Ok(());
         }
         if let Some((menu, cursor)) = self.menu.as_ref().zip(self.cursor)
@@ -637,19 +859,27 @@ impl Display {
                 self.send(Input::RetrySave)?;
                 self.set_state(PlayState::Playing)
             }
-            Choice::Quit => self.quit(),
+            Choice::Return => self.finish_session(Destination::Library),
+            Choice::Quit if matches!(self.menu, Some(Menu::SaveFailed { .. })) => self.flush(),
+            Choice::Quit => self.quit(events),
         }
     }
 
     fn send(&self, input: Input) -> io::Result<()> {
         self.worker
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no game is running"))?
             .input
             .send(input)
             .map_err(|_| io::Error::other("emulation worker stopped unexpectedly"))
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        if let Ok(frame) = self.worker.frames.try_recv()
+        let Some(worker) = &self.worker else {
+            return Ok(());
+        };
+        if let Ok(frame) = worker.frames.try_recv()
+            && self.library.is_none()
             && self.settings.is_none()
             && self.state == PlayState::Playing
             && !self.saving

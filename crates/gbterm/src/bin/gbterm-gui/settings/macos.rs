@@ -460,7 +460,7 @@ mod tests {
     fn settings_use_mac_key_names_and_menu_symbols() {
         assert_eq!(
             Settings::default().shortcuts.map(shortcut_title),
-            ["⌘,", "⌘P", "⇧⌘M", "⌃⌘F", "⌘Q"]
+            ["⌘,", "⌘P", "⇧⌘M", "⌃⌘F", "⌘Q", "⇧⌘O", "⌘O"]
         );
         assert_eq!(key_title(KeyCode::Enter), "Return");
         assert_eq!(key_title(KeyCode::Backspace), "Delete");

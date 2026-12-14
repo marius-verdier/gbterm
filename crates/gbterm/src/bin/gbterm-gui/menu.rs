@@ -13,6 +13,7 @@ pub(crate) enum Choice {
     Settings,
     Quit,
     RetrySave,
+    Return,
 }
 
 pub(crate) enum Menu {
@@ -29,7 +30,12 @@ impl Menu {
     fn choices(&self) -> Vec<Choice> {
         match self {
             Self::SaveFailed { retry, .. } => vec![*retry, Choice::Resume],
-            Self::Paused(_) => vec![Choice::Quit, Choice::Resume, Choice::Settings],
+            Self::Paused(_) => vec![
+                Choice::Quit,
+                Choice::Resume,
+                Choice::Settings,
+                Choice::Return,
+            ],
             Self::Saving => vec![],
         }
     }
@@ -127,13 +133,14 @@ impl Menu {
                         canvas.rounded_rect(button, button_radius, PLUM, 255);
                         ("Resume", 0xfffaf6)
                     }
-                    Choice::Settings | Choice::Quit | Choice::RetrySave => {
+                    Choice::Settings | Choice::Quit | Choice::RetrySave | Choice::Return => {
                         canvas.rounded_rect(button, button_radius, BUTTON_BORDER, 255);
                         canvas.rounded_rect(button.inset(line), button_radius - line, PANEL, 255);
                         let label = match (self, choice) {
                             (_, Choice::RetrySave) => "Retry save",
                             (_, Choice::Settings) => "Settings…",
-                            (Self::SaveFailed { .. }, _) => "Retry quit",
+                            (_, Choice::Return) => "Return to Library",
+                            (Self::SaveFailed { .. }, _) => "Retry",
                             _ => "Quit",
                         };
                         (label, INK)
@@ -158,7 +165,7 @@ impl Layout {
             return None;
         }
         let (panel_height, button_y) = match menu {
-            Menu::Paused(_) => (144.0, 94.0),
+            Menu::Paused(_) => (188.0, 138.0),
             Menu::Saving => (56.0, 50.0),
             Menu::SaveFailed { .. } => (122.0, 72.0),
         };
@@ -181,11 +188,12 @@ impl Layout {
         })
     }
 
-    fn buttons(&self) -> [Rect; 3] {
+    fn buttons(&self) -> [Rect; 4] {
         [
             self.region(16.0, self.button_y, 92.0, 34.0),
             self.region(118.0, self.button_y, 98.0, 34.0),
             self.region(16.0, 50.0, 200.0, 34.0),
+            self.region(16.0, 94.0, 200.0, 34.0),
         ]
     }
 
@@ -231,6 +239,15 @@ mod tests {
             (rect.y + rect.height / 2) as f64,
         );
         assert_eq!(menu.choice_at(size, 2., point), Some(Choice::Settings));
+        menu.cycle(false);
+        assert_eq!(menu.selected(), Some(Choice::Return));
+        let rect = Layout::new(&menu, size, 2.).unwrap().buttons()[3];
+        let point = PhysicalPosition::new(
+            (rect.x + rect.width / 2) as f64,
+            (rect.y + rect.height / 2) as f64,
+        );
+        assert_eq!(menu.choice_at(size, 2., point), Some(Choice::Return));
+        menu.cycle(true);
         menu.cycle(true);
         assert_eq!(menu.selected(), Some(Choice::Resume));
     }

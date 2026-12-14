@@ -100,13 +100,20 @@ pub(crate) enum Action {
     Mute,
     Fullscreen,
     Quit,
+    Library,
+    #[cfg(target_os = "macos")]
+    Open,
 }
-pub(crate) const ACTIONS: [Action; 5] = [
+pub(crate) const ACTION_COUNT: usize = if cfg!(target_os = "macos") { 7 } else { 6 };
+pub(crate) const ACTIONS: [Action; ACTION_COUNT] = [
     Action::Settings,
     Action::Pause,
     Action::Mute,
     Action::Fullscreen,
     Action::Quit,
+    Action::Library,
+    #[cfg(target_os = "macos")]
+    Action::Open,
 ];
 
 impl Action {
@@ -117,6 +124,9 @@ impl Action {
             Self::Mute => "mute",
             Self::Fullscreen => "fullscreen",
             Self::Quit => "quit",
+            Self::Library => "library",
+            #[cfg(target_os = "macos")]
+            Self::Open => "open",
         }
     }
 
@@ -127,6 +137,9 @@ impl Action {
             Self::Mute => "Mute or unmute",
             Self::Fullscreen => "Toggle full screen",
             Self::Quit => "Quit gbterm",
+            Self::Library => "ROM Library",
+            #[cfg(target_os = "macos")]
+            Self::Open => "Open ROM",
         }
     }
 }
@@ -224,7 +237,7 @@ impl Shortcut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub controls: [KeyCode; 8],
-    pub shortcuts: [Shortcut; 5],
+    pub shortcuts: [Shortcut; ACTION_COUNT],
     pub pause_on_focus_loss: bool,
 }
 
@@ -237,9 +250,18 @@ impl Default for Settings {
             "Shift+Super+M",
             "Ctrl+Super+F",
             "Super+Q",
+            "Shift+Super+O",
+            "Super+O",
         ];
         #[cfg(target_os = "linux")]
-        let defaults = ["Ctrl+,", "Ctrl+P", "Ctrl+Shift+M", "Ctrl+F", "Ctrl+Q"];
+        let defaults = [
+            "Ctrl+,",
+            "Ctrl+P",
+            "Ctrl+Shift+M",
+            "Ctrl+F",
+            "Ctrl+Q",
+            "Ctrl+Shift+O",
+        ];
         Self {
             controls: DEFAULT_KEYS,
             shortcuts: defaults.map(|s| Shortcut::parse(s).unwrap()),
@@ -329,6 +351,8 @@ mod tests {
                 (cmd | Modifiers::SHIFT, Code::KeyM),
                 (cmd | Modifiers::CONTROL, Code::KeyF),
                 (cmd, Code::KeyQ),
+                (cmd | Modifiers::SHIFT, Code::KeyO),
+                (cmd, Code::KeyO),
             ]) {
                 assert!(a.matches(mods, key));
             }

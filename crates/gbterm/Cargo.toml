@@ -29,6 +29,8 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibilityProtocols", "NSAlert", "NSApplication", "NSBox", "NSButton",
     "NSCell", "NSColor", "NSControl", "NSFont", "NSPanel", "NSResponder",
+    "NSOpenPanel", "NSSavePanel", "NSScrollView", "NSTableColumn",
+    "NSTableHeaderView", "NSTableView", "NSUserInterfaceItemIdentification",
     "NSSegmentedControl", "NSSwitch", "NSTextField", "NSView", "NSWindow",
 ] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSThread", "NSGeometry", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSThread", "NSGeometry", "NSObject", "NSURL", "NSArray", "NSIndexSet"] }
