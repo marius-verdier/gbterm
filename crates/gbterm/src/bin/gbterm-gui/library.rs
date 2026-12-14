@@ -1,3 +1,4 @@
+use gbterm::slots::{NamedSlot, SaveSlots};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -80,6 +81,85 @@ pub(crate) enum Command {
     Refresh,
     #[cfg(target_os = "macos")]
     Folder,
+    #[cfg(target_os = "macos")]
+    SelectionChanged,
+    NewSlot,
+}
+
+// Freeze the choice while the previous session flushes. Only read battery
+// data once the worker confirms that its last write is complete.
+pub(crate) struct Selection {
+    pub path: PathBuf,
+    pub slot: Option<NamedSlot>,
+}
+
+#[derive(Default)]
+struct Saves {
+    path: Option<PathBuf>,
+    slots: Option<SaveSlots>,
+    problem: Option<String>,
+}
+
+impl Saves {
+    fn scan(path: Option<PathBuf>) -> Self {
+        let result = path.as_deref().map_or(Ok(None), SaveSlots::for_rom);
+        match result {
+            Ok(slots) => Self {
+                path,
+                slots,
+                problem: None,
+            },
+            Err(error) => Self {
+                path,
+                slots: None,
+                problem: Some(format!("Cannot list saves: {error}")),
+            },
+        }
+    }
+
+    // A newly created slot can change the sort order. Preserve the selected
+    // slot by identity, never by its old row number.
+    fn refresh(&mut self, path: Option<PathBuf>, index: usize) -> usize {
+        let old = self.selection(index).and_then(|s| s.slot);
+        *self = Self::scan(path);
+        let (Some(old), Some(slots)) = (old, &self.slots) else {
+            return 0;
+        };
+        slots.index_of(&old).map_or(0, |index| index + 1)
+    }
+
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        let first = if self.slots.is_some() || self.problem.is_some() {
+            "Default"
+        } else {
+            "No battery save"
+        };
+        std::iter::once(first).chain(
+            self.slots
+                .iter()
+                .flat_map(|slots| slots.names().iter().map(String::as_str)),
+        )
+    }
+
+    fn create(&mut self, name: &str) -> io::Result<usize> {
+        let slots = self
+            .slots
+            .as_mut()
+            .ok_or_else(|| io::Error::other("No battery RAM"))?;
+        Ok(slots.create(name)? + 1)
+    }
+
+    fn selection(&self, index: usize) -> Option<Selection> {
+        let slot = if index == 0 {
+            None
+        } else {
+            Some(self.slots.as_ref()?.slot(index - 1)?)
+        };
+        Some(Selection {
+            path: self.path.clone()?,
+            slot,
+        })
+    }
 }
 
 pub(crate) struct Catalog {

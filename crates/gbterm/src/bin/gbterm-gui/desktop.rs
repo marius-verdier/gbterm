@@ -1,4 +1,4 @@
-use crate::library::{Command, LibraryWindow};
+use crate::library::{Command, LibraryWindow, Selection};
 use std::io;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -250,7 +250,7 @@ enum Destination {
     #[default]
     Quit,
     Library,
-    Play(PathBuf),
+    Play(Selection),
 }
 
 struct Display {
@@ -540,10 +540,13 @@ impl Display {
                 events.exit();
             }
             Command::Play => {
-                if let Some(path) = library.selected() {
-                    return self.play(events, path);
+                if let Some(selection) = library.selection() {
+                    return self.play(events, selection);
                 }
             }
+            Command::NewSlot => library.new_slot(),
+            #[cfg(target_os = "macos")]
+            Command::SelectionChanged => library.sync_slots(),
             Command::Refresh => library.refresh(&self.directory),
             #[cfg(target_os = "macos")]
             Command::Folder => {
@@ -556,17 +559,26 @@ impl Display {
         Ok(())
     }
 
-    fn play(&mut self, events: &ActiveEventLoop, path: PathBuf) -> io::Result<()> {
+    fn play(&mut self, events: &ActiveEventLoop, selection: Selection) -> io::Result<()> {
         if self.worker.is_some() {
-            self.finish_session(Destination::Play(path))
+            self.finish_session(Destination::Play(selection))
         } else {
-            self.open_rom(events, path)
+            self.open_rom(events, selection)
         }
     }
 
-    fn open_rom(&mut self, events: &ActiveEventLoop, path: PathBuf) -> io::Result<()> {
-        match GameFile::open(&path) {
-            Ok(file) => self.start(file),
+    fn open_rom(&mut self, events: &ActiveEventLoop, selection: Selection) -> io::Result<()> {
+        let result = match &selection.slot {
+            None => GameFile::open(&selection.path),
+            Some(slot) => slot.open(&selection.path),
+        };
+        match result {
+            Ok(mut file) => {
+                if let Some(slot) = selection.slot {
+                    file.title = format!("{} — {}", file.title.trim(), slot.name());
+                }
+                self.start(file)
+            }
             Err(error) => {
                 eprintln!("gbterm-gui: {error}");
                 #[cfg(target_os = "macos")]
@@ -622,7 +634,7 @@ impl Display {
                 events.exit();
                 Ok(())
             }
-            Destination::Play(path) => self.open_rom(events, path),
+            Destination::Play(selection) => self.open_rom(events, selection),
             Destination::Library => {
                 if let Some(worker) = self.worker.take() {
                     worker.finish()?;
@@ -695,7 +707,7 @@ impl Display {
             Action::Open => {
                 self.pause_for_chooser()?;
                 if let Some(path) = crate::library::pick_rom(&self.directory) {
-                    self.play(events, path)
+                    self.play(events, Selection { path, slot: None })
                 } else if self.library.is_none() {
                     self.resume_after_chooser()
                 } else {

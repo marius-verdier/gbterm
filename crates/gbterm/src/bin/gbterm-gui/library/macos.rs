@@ -9,11 +9,13 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAlert, NSButton, NSColor, NSFont, NSModalResponseOK, NSOpenPanel, NSScrollView,
-    NSTableColumn, NSTableView, NSTableViewDataSource, NSTextField, NSView,
+    NSAlert, NSAlertFirstButtonReturn, NSButton, NSColor, NSControlTextEditingDelegate, NSFont,
+    NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSTableColumn, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSIndexSet, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSArray, NSIndexSet, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSURL,
 };
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -21,7 +23,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
-use super::{Catalog, Command};
+use super::{Catalog, Command, Saves, Selection};
 use crate::worker::Event;
 
 struct Model {
@@ -40,6 +42,13 @@ define_class!(
     struct Controller;
 
     unsafe impl NSObjectProtocol for Controller {}
+    unsafe impl NSControlTextEditingDelegate for Controller {}
+    unsafe impl NSTableViewDelegate for Controller {
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn selection_changed(&self, _: &NSNotification) {
+            self.send(Command::SelectionChanged);
+        }
+    }
     unsafe impl NSTableViewDataSource for Controller {
         #[unsafe(method(numberOfRowsInTableView:))]
         fn rows(&self,_:&NSTableView)->isize {
@@ -53,6 +62,8 @@ define_class!(
         }
     }
     impl Controller {
+        #[unsafe(method(createSlot:))]
+        fn new_slot(&self,_:&NSButton){ self.send(Command::NewSlot); }
         #[unsafe(method(play:))]
         fn play(&self,_:&AnyObject){self.send(Command::Play);}
         #[unsafe(method(cancelLibrary:))]
@@ -77,6 +88,9 @@ pub(crate) struct LibraryWindow {
     folder: Retained<NSTextField>,
     status: Retained<NSTextField>,
     play: Retained<NSButton>,
+    popup: Retained<NSPopUpButton>,
+    create: Retained<NSButton>,
+    saves: Saves,
     // AppKit holds weak references to its targets and table data source.
     controller: Retained<Controller>,
 }
@@ -99,7 +113,7 @@ impl LibraryWindow {
                     .with_title("ROM Library")
                     .with_visible(false)
                     .with_resizable(false)
-                    .with_inner_size(LogicalSize::new(510., 408.)),
+                    .with_inner_size(LogicalSize::new(510., 450.)),
             )
             .map_err(io::Error::other)?;
         let RawWindowHandle::AppKit(handle) =
@@ -162,29 +176,42 @@ impl LibraryWindow {
         // accepts both a table double-click and a button press.
         unsafe {
             table.setDataSource(Some(ProtocolObject::from_ref(&*controller)));
+            table.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
             table.setTarget(Some(&controller));
             table.setDoubleAction(Some(sel!(play:)));
         }
         scroll.setDocumentView(Some(&table));
         view.addSubview(&scroll);
-        let status = label(rect(20., 326., 470., 22.));
+        let save = label(rect(20., 337., 52., 22.));
+        save.setStringValue(&NSString::from_str("Save"));
+        let popup = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(mtm),
+            rect(72., 329., 306., 32.),
+            false,
+        );
+        view.addSubview(&popup);
+        let create = button("New…", rect(390., 329., 100., 32.), sel!(createSlot:));
+        let status = label(rect(20., 368., 470., 22.));
         status.setFont(Some(&NSFont::systemFontOfSize(12.)));
         status.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        button("Refresh", rect(20., 356., 88., 32.), sel!(refreshLibrary:));
+        button("Refresh", rect(20., 398., 88., 32.), sel!(refreshLibrary:));
         let cancel = button(
             if active { "Cancel" } else { "Quit" },
-            rect(286., 356., 92., 32.),
+            rect(286., 398., 92., 32.),
             sel!(cancelLibrary:),
         );
         cancel.setKeyEquivalent(&NSString::from_str("\x1b"));
-        let play = button("Play", rect(390., 356., 100., 32.), sel!(play:));
+        let play = button("Play", rect(390., 398., 100., 32.), sel!(play:));
         play.setKeyEquivalent(&NSString::from_str("\r"));
-        let library = Self {
+        let mut library = Self {
             window,
             table,
             folder,
             status,
             play,
+            popup,
+            create,
+            saves: Saves::default(),
             controller,
         };
         library.update(None);
@@ -196,7 +223,7 @@ impl LibraryWindow {
         Ok(library)
     }
 
-    pub fn selected(&self) -> Option<PathBuf> {
+    fn selected(&self) -> Option<PathBuf> {
         self.controller
             .ivars()
             .catalog
@@ -206,13 +233,13 @@ impl LibraryWindow {
             .cloned()
     }
 
-    pub fn refresh(&self, dir: &Path) {
+    pub fn refresh(&mut self, dir: &Path) {
         let previous = self.selected();
         self.controller.ivars().catalog.replace(Catalog::scan(dir));
         self.update(previous);
     }
 
-    fn update(&self, previous: Option<PathBuf>) {
+    fn update(&mut self, previous: Option<PathBuf>) {
         let catalog = self.controller.ivars().catalog.borrow();
         let path = catalog
             .directory
@@ -240,7 +267,32 @@ impl LibraryWindow {
             );
             self.table.scrollRowToVisible(index as isize);
         }
-        let summary = match &catalog.problem {
+        drop(catalog);
+        let index = self
+            .saves
+            .refresh(self.selected(), self.popup.indexOfSelectedItem() as usize);
+        self.show_slots(index);
+    }
+
+    pub fn sync_slots(&mut self) {
+        let path = self.selected();
+        if self.saves.path != path {
+            self.saves = Saves::scan(path);
+            self.show_slots(0);
+        }
+    }
+
+    fn show_slots(&self, index: usize) {
+        self.popup.removeAllItems();
+        for name in self.saves.labels() {
+            self.popup.addItemWithTitle(&NSString::from_str(name));
+        }
+        self.popup.selectItemAtIndex(index as isize);
+        self.popup.setEnabled(self.saves.slots.is_some());
+        self.create.setEnabled(self.saves.slots.is_some());
+        let catalog = self.controller.ivars().catalog.borrow();
+        let count = catalog.files.len();
+        let summary = match catalog.problem.as_ref().or(self.saves.problem.as_ref()) {
             Some(issue) => issue.replace("use --rom-dir", "choose another folder"),
             None => format!(
                 "{} {}   ·   Double-click or press Return to play.",
@@ -249,6 +301,44 @@ impl LibraryWindow {
             ),
         };
         self.status.setStringValue(&NSString::from_str(&summary));
+    }
+
+    pub fn selection(&mut self) -> Option<Selection> {
+        self.sync_slots();
+        self.saves
+            .selection(self.popup.indexOfSelectedItem() as usize)
+    }
+
+    pub fn new_slot(&mut self) {
+        self.sync_slots();
+        if self.saves.slots.is_none() {
+            return;
+        }
+        let mtm = MainThreadMarker::new().unwrap();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("New Save"));
+        alert.setInformativeText(&NSString::from_str(
+            "Name a new playthrough. Save in the game to record progress.",
+        ));
+        let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
+        field.setFrame(rect(0., 0., 260., 24.));
+        field.setPlaceholderString(Some(&NSString::from_str("Save name")));
+        alert.setAccessoryView(Some(&field));
+        alert.window().setInitialFirstResponder(Some(&field));
+        alert.addButtonWithTitle(&NSString::from_str("Create"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        while alert.runModal() == NSAlertFirstButtonReturn {
+            match self.saves.create(&field.stringValue().to_string()) {
+                Ok(index) => {
+                    self.show_slots(index);
+                    break;
+                }
+                Err(error) => {
+                    alert.setInformativeText(&NSString::from_str(&error.to_string()));
+                    alert.window().setInitialFirstResponder(Some(&field));
+                }
+            }
+        }
     }
 
     pub fn event(&mut self, event: WindowEvent) -> io::Result<Option<Command>> {

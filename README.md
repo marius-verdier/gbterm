@@ -89,7 +89,14 @@ These defaults apply to desktop and terminal play. Remapping affects only the de
 
 ## Save and resume
 
-Use the game's own save menu to record progress in battery-backed cartridge RAM. Both frontends use one `.sav` file beside the ROM. For `rom/pokemon_red.gb`, that is `rom/pokemon_red.sav`. Launch the same ROM again and choose **CONTINUE** in Pokémon Red.
+Use the game's own save menu to record progress in battery-backed cartridge RAM. To continue, launch the same game and save slot, then use the game's **Continue** option.
+
+In the ROM Library, select a game and choose a **Save** or click **New…** to name a fresh playthrough. Choose **Play** to launch it. On Linux, **Tab** switches between the game and save lists, **N** starts a new save name, and **Enter** confirms. Games without battery RAM launch with no slot.
+
+- **Default** uses the original `.sav` beside the ROM, such as `rom/pokemon_red.sav`. Terminal play, direct launches and **File → Open ROM** always use Default.
+- **Named saves** start with empty RAM and leave Default untouched. Renamed, moved and identical copies of a ROM share named saves. A different ROM revision has its own list.
+
+Named slots live under `~/Library/Application Support/gbterm/saves` on macOS or `~/.local/share/gbterm/saves` on Linux. An absolute `XDG_DATA_HOME` overrides the base directory on either platform. Each slot starts as an empty `<ROM SHA-256>/<name>.slot/` directory and keeps a single `battery.sav` once RAM changes.
 
 The desktop app writes changed RAM in the background after two seconds without changes, or every 30 seconds during continuous changes. The timer keeps running while paused. Quitting flushes any remaining changes. If a write fails, you can fix the save location and retry or keep playing with your progress in memory. Untouched games create no save file.
 
