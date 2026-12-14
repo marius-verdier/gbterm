@@ -14,6 +14,7 @@ On **macOS**, use the menu bar or these shortcuts.
 
 | Action | Shortcut |
 |---|---|
+| Settings | ⌘, |
 | Pause or resume | ⌘P |
 | Mute or unmute | ⇧⌘M |
 | Toggle full screen | ⌃⌘F |
@@ -22,13 +23,20 @@ On **macOS**, use the menu bar or these shortcuts.
 
 The **Emulation** menu shows the available actions. A paused game stays visible with **Paused** in the window title. If saving fails on exit, correct the problem and choose **Retry**, or choose **Cancel** to keep the session open.
 
-On **Linux**, press **Esc** to open the pause menu. Click **Resume** or **Quit**, or use the arrow keys or **Tab** and **Enter**. **Esc** also resumes play. If saving fails, check the path in the window title or terminal, then choose **Retry quit** or **Resume**.
+On **Linux**, press **Esc** to open the pause menu. Choose **Settings**, **Resume** or **Quit** with the mouse, or use the arrow keys or **Tab** and **Enter**. **Esc** also resumes play. The default shortcuts are **Ctrl+,** for Settings, **Ctrl+P** for pause, **Ctrl+Shift+M** for mute, **Ctrl+F** for full screen and **Ctrl+Q** for quit. If saving fails, check the path in the window title or terminal, then choose **Retry quit** or **Resume**.
 
 ### Desktop preferences
 
-Switching away releases held buttons and pauses the game by default. Returning resumes an automatic pause. A manual pause lasts until you resume.
+Open **Settings** from the macOS application menu or the Linux pause menu. Opening Settings pauses the game and releases held buttons. Closing it preserves a manual pause.
 
-All ROMs share `~/.config/gbterm/config.toml` (or `$XDG_CONFIG_HOME/gbterm/config.toml` when set to an absolute path). The macOS mute command saves your preference there. Launching with `--mute` keeps audio changes local to that session. To keep playing in the background, set `pause_on_focus_loss` to `false` and restart gbterm.
+- **Game Boy Controls** maps the eight buttons to individual physical keys. Defaults appear in the [controls table](#controls).
+- **Application Shortcuts** accepts a letter, digit or comma with Command, Control or Option on macOS, or Ctrl or Alt on Linux. You can include Shift. Standard window commands such as ⌘W stay reserved.
+
+Click a binding and press the new key combination. You can also use **Tab** and **Enter** to select a binding. In the native macOS Settings window, use **←** and **→** to switch sections. **Esc** cancels recording or closes Settings. Valid changes take effect immediately. Duplicate or reserved bindings leave the previous mapping in place. **Restore Defaults** resets only the selected section.
+
+Switching away releases held buttons and pauses the game by default. Turn off **Pause when the game loses focus** to keep playing in the background. Returning resumes an automatic pause. A manual pause lasts until you resume.
+
+All ROMs share `~/.config/gbterm/config.toml` (or `$XDG_CONFIG_HOME/gbterm/config.toml` when set to an absolute path). Bindings live in `[controls]` and `[shortcuts]`. Launching with `--mute` keeps audio changes local to that session. Changes to controls, shortcuts and focus behavior still persist.
 
 ```toml
 [audio]
@@ -57,6 +65,8 @@ Interactive play sends the four DMG channels to the default audio output on macO
 Linux builds require ALSA development files and pkg-config. On Debian or Ubuntu, install `libasound2-dev` and `pkg-config`. Headless frame export runs at full speed without opening an audio device.
 
 ## Controls
+
+These defaults apply to desktop and terminal play. Remapping affects only the desktop app.
 
 | Key | Game Boy button |
 | --- | --- |

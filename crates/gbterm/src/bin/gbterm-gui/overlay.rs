@@ -122,7 +122,6 @@ pub(crate) fn blend(background: u32, foreground: u32, alpha: u8) -> u32 {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn notification(
     target: &mut [u32],
     size: winit::dpi::PhysicalSize<u32>,

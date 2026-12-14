@@ -11,11 +11,9 @@ pub(crate) enum Event {
     Frame,
     AudioWarning(Option<String>),
     #[cfg(target_os = "macos")]
-    TogglePause,
+    Action(crate::bindings::Action),
     #[cfg(target_os = "macos")]
-    ToggleMute,
-    #[cfg(target_os = "macos")]
-    Quit,
+    SettingsTarget(winit::window::WindowId, crate::settings::Target),
     Saved,
     SaveFailed(String),
     AutosaveFailed(String),
@@ -26,7 +24,6 @@ pub(crate) enum Input {
     ReleaseAll,
     Pause,
     Resume,
-    #[cfg(target_os = "macos")]
     Mute(bool),
     SaveAndQuit,
     RetrySave,
@@ -112,7 +109,6 @@ fn run(
                 playback.resume();
                 paused = false;
             }
-            #[cfg(target_os = "macos")]
             Ok(Input::Mute(muted)) => {
                 drop(playback);
                 file.game.set_audio_sample_rate(0);
